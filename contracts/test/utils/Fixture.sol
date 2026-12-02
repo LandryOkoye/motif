@@ -59,6 +59,7 @@ abstract contract Fixture is Test {
         router.setCreatorShare(IFeeRouter.FeeKind.CashOut, 0);
         factory = new MotifFactory(admin, usdc, registry, router, defaultParams(), GRACE);
         router.registerFactory(address(factory));
+        factory.setKeeper(keeper, GRACE);
 
         _listStock("Coinbase Global (Mock)", "COIN", 250e8);
         _listStock("Circle Internet (Mock)", "CRCL", 90e8);

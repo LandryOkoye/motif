@@ -4,6 +4,7 @@ pragma solidity ^0.8.24;
 import {AccessControl} from "@openzeppelin/contracts/access/AccessControl.sol";
 import {Clones} from "@openzeppelin/contracts/proxy/Clones.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 
 import {IMotifFactory} from "../interfaces/IMotifFactory.sol";
 import {IAssetRegistry} from "../interfaces/IAssetRegistry.sol";
@@ -14,11 +15,15 @@ import {BasketVault} from "./BasketVault.sol";
 
 /// @notice Validates a basket and deploys a motif: an EIP-1167 clone of MotifToken and of BasketVault.
 contract MotifFactory is IMotifFactory, AccessControl {
+    using SafeERC20 for IERC20;
+
     bytes32 public constant PARAM_ROLE = keccak256("PARAM_ROLE");
     bytes32 public constant GUARDIAN_ROLE = keccak256("GUARDIAN_ROLE");
 
     uint256 public constant MIN_COMPONENTS = 2;
     uint256 public constant MAX_COMPONENTS = 10;
+    uint256 public constant MIN_SYMBOL_LENGTH = 2;
+    uint256 public constant MAX_SYMBOL_LENGTH = 10;
 
     error ComponentCount(uint256 count);
     error LengthMismatch();
@@ -26,13 +31,18 @@ contract MotifFactory is IMotifFactory, AccessControl {
     error DuplicateAsset(address asset);
     error ZeroWeight();
     error WeightsSum(uint256 sum);
+    error InvalidSymbol();
+    error SymbolTaken(string symbol);
+    error SymbolBlocked(string symbol);
     error UnsupportedClass(uint8 motifClass);
     error UnsupportedDividendMode(uint8 mode);
     error EmptyName();
     error InvalidParams();
 
     event DefaultsSet(BasketVault.Params params);
+    event LaunchFeeSet(uint256 usdcAmount);
     event KeeperSet(address forwarder, uint64 gracePeriod);
+    event SymbolBlocklistSet(bytes32 indexed symbolHash, string symbol, bool blocked);
 
     address public immutable tokenImplementation;
     address public immutable vaultImplementation;
@@ -41,12 +51,17 @@ contract MotifFactory is IMotifFactory, AccessControl {
     IFeeRouter public immutable feeRouter;
 
     BasketVault.Params public defaults;
+    uint256 public launchFeeUsdc;
     address public keeperForwarder;
     uint64 public keeperGracePeriod;
 
     address[] internal _vaults;
     mapping(address => bool) public isMotifVault;
     mapping(address => address) public tokenOfVault;
+    /// keccak256(symbol) => taken by an existing motif
+    mapping(bytes32 => bool) public symbolTaken;
+    /// keccak256(symbol) => blocked (real stock tickers, offensive terms)
+    mapping(bytes32 => bool) public symbolBlocked;
 
     constructor(
         address admin,
@@ -74,6 +89,15 @@ contract MotifFactory is IMotifFactory, AccessControl {
     /// @inheritdoc IMotifFactory
     function createMotif(MotifParams calldata p) external returns (address token, address vault) {
         _validate(p);
+        bytes32 symbolHash = keccak256(bytes(p.symbol));
+        symbolTaken[symbolHash] = true;
+
+        uint256 fee = launchFeeUsdc;
+        if (fee > 0) {
+            usdc.safeTransferFrom(msg.sender, address(feeRouter), fee);
+            feeRouter.accrue(address(usdc), address(0), fee, IFeeRouter.FeeKind.Launch);
+        }
+
         token = Clones.clone(tokenImplementation);
         vault = Clones.clone(vaultImplementation);
         MotifToken(token).initialize(p.name, p.symbol, vault, ITransferPolicy(address(0)));
@@ -125,10 +149,39 @@ contract MotifFactory is IMotifFactory, AccessControl {
         return hasRole(GUARDIAN_ROLE, account);
     }
 
+    /// @notice Checks `symbol` the same way `createMotif` does. Returns 0 if usable, else a reason code:
+    /// 1 invalid format, 2 blocked, 3 taken.
+    function symbolStatus(string calldata symbol) external view returns (uint8) {
+        if (!_validSymbol(bytes(symbol))) return 1;
+        bytes32 h = keccak256(bytes(symbol));
+        if (symbolBlocked[h]) return 2;
+        if (symbolTaken[h]) return 3;
+        return 0;
+    }
+
     // ---------------------------------------------------------------- params
 
     function setDefaults(BasketVault.Params calldata d) external onlyRole(PARAM_ROLE) {
         _setDefaults(d);
+    }
+
+    function setLaunchFee(uint256 usdcAmount) external onlyRole(PARAM_ROLE) {
+        launchFeeUsdc = usdcAmount;
+        emit LaunchFeeSet(usdcAmount);
+    }
+
+    function setKeeper(address forwarder, uint64 gracePeriod) external onlyRole(PARAM_ROLE) {
+        keeperForwarder = forwarder;
+        keeperGracePeriod = gracePeriod;
+        emit KeeperSet(forwarder, gracePeriod);
+    }
+
+    function setSymbolBlocked(string[] calldata symbols, bool blocked) external onlyRole(PARAM_ROLE) {
+        for (uint256 i; i < symbols.length; ++i) {
+            bytes32 h = keccak256(bytes(symbols[i]));
+            symbolBlocked[h] = blocked;
+            emit SymbolBlocklistSet(h, symbols[i], blocked);
+        }
     }
 
     // ---------------------------------------------------------------- internals
@@ -163,6 +216,10 @@ contract MotifFactory is IMotifFactory, AccessControl {
 
     function _validate(MotifParams calldata p) internal view {
         if (bytes(p.name).length == 0) revert EmptyName();
+        if (!_validSymbol(bytes(p.symbol))) revert InvalidSymbol();
+        bytes32 h = keccak256(bytes(p.symbol));
+        if (symbolBlocked[h]) revert SymbolBlocked(p.symbol);
+        if (symbolTaken[h]) revert SymbolTaken(p.symbol);
         if (p.motifClass != 0) revert UnsupportedClass(p.motifClass);
         if (p.dividendMode != 0) revert UnsupportedDividendMode(p.dividendMode);
 
@@ -180,5 +237,15 @@ contract MotifFactory is IMotifFactory, AccessControl {
             sum += p.weightsBps[i];
         }
         if (sum != 10_000) revert WeightsSum(sum);
+    }
+
+    /// 2–10 characters, A–Z and 0–9 only (so no case or Unicode look-alikes).
+    function _validSymbol(bytes memory s) internal pure returns (bool) {
+        if (s.length < MIN_SYMBOL_LENGTH || s.length > MAX_SYMBOL_LENGTH) return false;
+        for (uint256 i; i < s.length; ++i) {
+            bytes1 c = s[i];
+            if (!((c >= 0x41 && c <= 0x5A) || (c >= 0x30 && c <= 0x39))) return false;
+        }
+        return true;
     }
 }
