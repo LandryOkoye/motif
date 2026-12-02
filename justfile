@@ -23,3 +23,8 @@ fmt:
 
 fmt-check:
     cd contracts && forge fmt --check
+
+# Coinbase probe (BuildPlan §9): fork tests, then the pool-depth survey into docs/probe/. Read-only.
+probe:
+    cd contracts && forge test --match-path 'test/fork/*' -vv
+    contracts/script/probe/coinbase-probe.sh "${BASE_RPC_URL:-https://base-rpc.publicnode.com}"
