@@ -31,6 +31,12 @@ contract VaultHandler is Test {
     bool public redeemReverted;
     /// Invariant 2: a redeemer didn't receive exactly floor(holding × tokens / supply) minus the fee.
     bool public redeemNotProRata;
+    /// Invariant 3: a mint or redeem lowered navPerToken by more than valuation rounding.
+    bool public navLowered;
+    /// Invariant 5: what the vault should hold, updated only by the legitimate paths' expected deltas.
+    mapping(address => uint256) public expectedBalance;
+    /// Invariant 5: a sweep moved value the wrong way (USDC in, or stocks out).
+    bool public sweepWrongWay;
 
     mapping(bytes32 => uint256) public calls;
 
@@ -51,6 +57,9 @@ contract VaultHandler is Test {
         _feeds = feeds_;
         _actors = actors_;
         (_assets,,) = vault_.holdings();
+        for (uint256 i; i < _assets.length; ++i) {
+            expectedBalance[_assets[i]] = IERC20(_assets[i]).balanceOf(address(vault_));
+        }
         for (uint256 i; i < actors_.length; ++i) {
             vm.prank(actors_[i]);
             usdc.approve(address(vault_), type(uint256).max);
@@ -73,9 +82,19 @@ contract VaultHandler is Test {
         usdcIn = bound(usdcIn, 1, 2_000_000e6);
         usdc.mint(who, usdcIn);
 
+        (uint256 navBefore,,) = vault.navPerToken();
+        uint256 supplyBefore = token.totalSupply();
         vm.prank(who);
-        // Mint may refuse (paused, stale price, zero output). Nothing moves then.
-        try vault.mint(usdcIn, 0, who) {} catch {}
+        try vault.mint(usdcIn, 0, who) returns (uint256) {
+            expectedBalance[address(usdc)] += usdcIn - _mintFee(usdcIn);
+            (uint256 navAfter,,) = vault.navPerToken();
+            // From zero supply the NAV is the configured initial NAV, not a function of holdings.
+            if (supplyBefore > 0 && navAfter + _navTolerance(token.totalSupply()) < navBefore) {
+                navLowered = true;
+            }
+        } catch {
+            // Mint may refuse (paused, stale price, zero output). Nothing moved.
+        }
     }
 
     function redeem(uint256 actorSeed, uint256 fractionBps) external {
@@ -98,12 +117,17 @@ contract VaultHandler is Test {
             owed[i] = gross - fees[i];
             before[i] = IERC20(_assets[i]).balanceOf(who);
         }
+        (uint256 navBefore,,) = vault.navPerToken();
 
         vm.prank(who);
         try vault.redeemInKind(tokens, new uint256[](n), who) {
             for (uint256 i; i < n; ++i) {
                 if (IERC20(_assets[i]).balanceOf(who) - before[i] != owed[i]) redeemNotProRata = true;
+                expectedBalance[_assets[i]] -= owed[i] + fees[i];
             }
+            uint256 supplyAfter = token.totalSupply();
+            (uint256 navAfter,,) = vault.navPerToken();
+            if (supplyAfter > 0 && navAfter + _navTolerance(supplyAfter) < navBefore) navLowered = true;
         } catch {
             redeemReverted = true;
         }
@@ -111,8 +135,20 @@ contract VaultHandler is Test {
 
     function sweep(uint256 maxUsdc) external {
         calls["sweep"]++;
+        uint256 n = _assets.length;
+        uint256[] memory before = new uint256[](n);
+        for (uint256 i; i < n; ++i) {
+            before[i] = IERC20(_assets[i]).balanceOf(address(vault));
+        }
         vm.prank(keeper);
         try vault.sweep(bound(maxUsdc, 0, type(uint128).max)) {} catch {}
+        for (uint256 i; i < n; ++i) {
+            uint256 nowBal = IERC20(_assets[i]).balanceOf(address(vault));
+            bool isUsdc = i == n - 1;
+            if (isUsdc ? nowBal > before[i] : nowBal < before[i]) sweepWrongWay = true;
+            // A sweep converts USDC into stocks through the adapter; take what it actually did.
+            expectedBalance[_assets[i]] = expectedBalance[_assets[i]] + nowBal - before[i];
+        }
     }
 
     // ---------------------------------------------------------------- environment
@@ -146,9 +182,37 @@ contract VaultHandler is Test {
         vault.setMintPaused(!paused);
     }
 
+    // ---------------------------------------------------------------- hostile calls (must not move vault assets)
+
+    function attack(uint256 actorSeed, uint256 which, uint256 amount) external {
+        calls["attack"]++;
+        address who = _actor(actorSeed);
+        address asset = _assets[which % _assets.length];
+        vm.startPrank(who);
+        try IERC20(asset).transferFrom(address(vault), who, amount) {} catch {}
+        try token.mint(who, amount) {} catch {}
+        try token.burn(address(vault), amount) {} catch {}
+        try vault.claimDeferred(asset, who) {} catch {}
+        try vault.setMintPaused(true) {} catch {}
+        vm.stopPrank();
+    }
+
     // ---------------------------------------------------------------- internals
 
     function _actor(uint256 seed) internal view returns (address) {
         return _actors[seed % _actors.length];
+    }
+
+    /// Mint fee for `usdcIn`, recomputed independently: charged on top of the net amount, rounded up.
+    function _mintFee(uint256 usdcIn) internal view returns (uint256) {
+        (,, uint16 mintFeeBps,,,) = vault.params();
+        uint256 d = 10_000 + uint256(mintFeeBps);
+        return (usdcIn * mintFeeBps + d - 1) / d;
+    }
+
+    /// NAV is the sum of per-asset values, each rounded down. Shrinking holdings can lose up to 1 wei of value
+    /// per asset to that rounding, which is (assets × 1e18 / supply) wei of NAV, plus 1 for the final division.
+    function _navTolerance(uint256 supply) internal view returns (uint256) {
+        return _assets.length * 1e18 / supply + 1;
     }
 }

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.24;
 
+import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+
 import {Fixture} from "../utils/Fixture.sol";
 import {VaultHandler} from "./VaultHandler.sol";
 
@@ -32,5 +34,49 @@ contract VaultInvariantsTest is Fixture {
         assertFalse(
             handler.redeemNotProRata(), "redeem paid other than floor(holding x tokens / supply) - fee"
         );
+    }
+
+    /// 3. Neither mint nor redeemInKind lowers navPerToken for the remaining holders.
+    function invariant_mintAndRedeemNeverLowerNav() public view {
+        assertFalse(handler.navLowered(), "mint or redeem lowered NAV per token");
+    }
+
+    /// 4. Total supply is never unbacked: the sum of all claims <= the vault's holdings.
+    function invariant_supplyIsBacked() public view {
+        address[] memory actors = handler.actors();
+        uint256 supply = token.totalSupply();
+        uint256 sumBalances;
+        for (uint256 a; a < actors.length; ++a) {
+            sumBalances += token.balanceOf(actors[a]);
+        }
+        assertEq(sumBalances, supply, "tokens exist outside the holders");
+        if (supply == 0) return;
+
+        (address[] memory assets, uint256[] memory holdings,) = vault.holdings();
+        for (uint256 i; i < assets.length; ++i) {
+            uint256 claims;
+            for (uint256 a; a < actors.length; ++a) {
+                claims += holdings[i] * token.balanceOf(actors[a]) / supply;
+            }
+            assertLe(claims, holdings[i], "claims exceed holding");
+            assertLe(
+                vault.totalDeferred(assets[i]),
+                IERC20(assets[i]).balanceOf(address(vault)),
+                "deferred unbacked"
+            );
+        }
+    }
+
+    /// 5. Vault assets move only through mint, redeem, sweep, queued fills and fee accrual.
+    function invariant_assetsMoveOnlyThroughVaultPaths() public view {
+        address[] memory assets = handler.assets();
+        for (uint256 i; i < assets.length; ++i) {
+            assertEq(
+                IERC20(assets[i]).balanceOf(address(vault)),
+                handler.expectedBalance(assets[i]),
+                "vault balance moved outside mint, redeem, sweep and fees"
+            );
+        }
+        assertFalse(handler.sweepWrongWay(), "a sweep took stocks out or USDC in");
     }
 }
