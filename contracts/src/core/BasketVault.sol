@@ -64,6 +64,8 @@ contract BasketVault is IBasketVault, Initializable, ReentrancyGuardTransient {
     error LengthMismatch();
     error NotGuardian();
     error NotKeeper();
+    error NothingDeferred();
+    error CannotHold();
     error SweepBandBreached();
 
     MotifToken internal _token;
@@ -80,6 +82,11 @@ contract BasketVault is IBasketVault, Initializable, ReentrancyGuardTransient {
     bool public mintPaused;
     uint64 public lastSweep;
     uint64 public lastKeeperAction;
+
+    /// asset => receiver => amount owed from a redemption that couldn't be delivered
+    mapping(address => mapping(address => uint256)) public deferred;
+    /// asset => total owed (excluded from holdings)
+    mapping(address => uint256) public totalDeferred;
 
     constructor() {
         _disableInitializers();
@@ -126,6 +133,26 @@ contract BasketVault is IBasketVault, Initializable, ReentrancyGuardTransient {
         return _components;
     }
 
+    /// @inheritdoc IBasketVault
+    function holdings()
+        external
+        view
+        returns (address[] memory assets, uint256[] memory amounts, uint16[] memory targetBps)
+    {
+        uint256 n = _components.length;
+        assets = new address[](n + 1);
+        amounts = new uint256[](n + 1);
+        targetBps = new uint16[](n + 1);
+        for (uint256 i; i < n; ++i) {
+            assets[i] = _components[i];
+            amounts[i] = _holdingOf(_components[i]);
+            targetBps[i] = _targetBps[i];
+        }
+        assets[n] = address(usdc);
+        amounts[n] = _holdingOf(address(usdc));
+    }
+
+    /// @inheritdoc IBasketVault
     function navPerToken() public view returns (uint256 nav, uint64 asOf, bool fresh) {
         uint256 value;
         (value, asOf, fresh) = totalValue();
@@ -220,8 +247,10 @@ contract BasketVault is IBasketVault, Initializable, ReentrancyGuardTransient {
     // ---------------------------------------------------------------- redeem (the floor)
 
     /// @inheritdoc IBasketVault
-    /// @dev `minAmounts` is ordered like `previewRedeem()`: components, then USDC.
-    /// Never reads an oracle, never checks a pause flag.
+    /// @dev `minAmounts` is ordered like `holdings()`: components, then USDC.
+    /// Never reads an oracle, never checks a pause flag. If one asset can't be delivered (issuer halt or
+    /// the receiver failing the holder policy), that share is recorded in `deferred` for the receiver
+    /// and every other asset still pays out.
     function redeemInKind(uint256 tokens, uint256[] calldata minAmounts, address receiver)
         external
         nonReentrant
@@ -250,6 +279,17 @@ contract BasketVault is IBasketVault, Initializable, ReentrancyGuardTransient {
             if (fees[i] > 0) _payFeeInKind(assets[i], fees[i], IFeeRouter.FeeKind.CashOut);
         }
         emit Redeemed(msg.sender, receiver, tokens, assets, amounts, fees, supply - tokens);
+    }
+
+    /// @notice Collect an in-kind share that couldn't be delivered at redemption time.
+    function claimDeferred(address asset, address to) external nonReentrant {
+        uint256 amount = deferred[asset][msg.sender];
+        if (amount == 0) revert NothingDeferred();
+        if (asset != address(usdc) && !_canHold(asset, to)) revert CannotHold();
+        deferred[asset][msg.sender] = 0;
+        totalDeferred[asset] -= amount;
+        IERC20(asset).safeTransfer(to, amount);
+        emit DeferredClaimed(msg.sender, asset, to, amount);
     }
 
     // ---------------------------------------------------------------- automation
@@ -289,11 +329,21 @@ contract BasketVault is IBasketVault, Initializable, ReentrancyGuardTransient {
     // ---------------------------------------------------------------- internals
 
     function _holdingOf(address asset) internal view returns (uint256) {
-        return IERC20(asset).balanceOf(address(this));
+        return IERC20(asset).balanceOf(address(this)) - totalDeferred[asset];
     }
 
     function _adapter(address asset) internal view returns (IIssuerAdapter) {
         return IIssuerAdapter(registry.config(asset).adapter);
+    }
+
+    function _canHold(address asset, address account) internal view returns (bool) {
+        address adapter = registry.config(asset).adapter;
+        if (adapter == address(0)) return false;
+        try IIssuerAdapter(adapter).canHold(asset, account) returns (bool ok) {
+            return ok;
+        } catch {
+            return false;
+        }
     }
 
     function _navFrom(uint256 value, Math.Rounding r) internal view returns (uint256) {
@@ -329,7 +379,12 @@ contract BasketVault is IBasketVault, Initializable, ReentrancyGuardTransient {
     }
 
     function _deliver(address asset, address to, uint256 amount) internal {
-        IERC20(asset).safeTransfer(to, amount);
+        bool ok = (asset == address(usdc) || _canHold(asset, to)) && IERC20(asset).trySafeTransfer(to, amount);
+        if (!ok) {
+            deferred[asset][to] += amount;
+            totalDeferred[asset] += amount;
+            emit InKindDeferred(to, asset, amount);
+        }
     }
 
     /// Sends a fee to the FeeRouter. If the asset can't move (issuer halt), the fee stays in the vault,

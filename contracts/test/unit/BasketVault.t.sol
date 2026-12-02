@@ -3,6 +3,7 @@ pragma solidity ^0.8.24;
 
 import {Fixture} from "../utils/Fixture.sol";
 import {BasketVault} from "../../src/core/BasketVault.sol";
+import {MockB20Stock} from "../../src/mocks/MockB20Stock.sol";
 
 contract BasketVaultMintTest is Fixture {
     function test_firstMint_paysInitialNavPlusFee() public {
@@ -77,6 +78,28 @@ contract BasketVaultRedeemTest is Fixture {
         sweepAll();
     }
 
+    function test_redeem_paysExactProRataOfEveryHolding() public {
+        (address[] memory assets, uint256[] memory holdings,) = vault.holdings();
+        uint256 supply = token.totalSupply();
+        uint256 tokens = token.balanceOf(alice) / 3;
+        uint256[] memory before = new uint256[](assets.length);
+        for (uint256 i; i < assets.length; ++i) {
+            before[i] = MockB20Stock(assets[i]).balanceOf(alice);
+        }
+
+        (, uint256[] memory preview,) = vault.previewRedeem(tokens);
+        redeemAs(alice, tokens);
+
+        for (uint256 i; i < assets.length; ++i) {
+            uint256 gross = holdings[i] * tokens / supply;
+            uint256 fee = (gross * CASH_OUT_FEE_BPS + 9_999) / 10_000;
+            uint256 got = MockB20Stock(assets[i]).balanceOf(alice) - before[i];
+            assertEq(got, gross - fee, "exact pro-rata minus fee");
+            assertEq(got, preview[i], "matches preview");
+            assertGt(got, 0);
+        }
+    }
+
     function test_redeem_succeedsWhenOracleStale() public {
         vm.warp(block.timestamp + 30 days);
         (,, bool fresh) = vault.navPerToken();
@@ -97,6 +120,49 @@ contract BasketVaultRedeemTest is Fixture {
         }
         redeemAs(bob, token.balanceOf(bob));
         assertEq(token.balanceOf(bob), 0);
+    }
+
+    function test_redeem_haltedAsset_defersThatShareAndPaysTheRest() public {
+        MockB20Stock halted = stocks[1];
+        uint256 holding = halted.balanceOf(address(vault));
+        uint256 tokens = token.balanceOf(alice);
+        uint256 supply = token.totalSupply();
+        halted.setIssuerPaused(true);
+
+        redeemAs(alice, tokens);
+
+        uint256 gross = holding * tokens / supply;
+        uint256 owed = gross - (gross * CASH_OUT_FEE_BPS + 9_999) / 10_000;
+        assertEq(vault.deferred(address(halted), alice), owed, "share recorded");
+        assertEq(halted.balanceOf(alice), 0);
+        assertGt(stocks[0].balanceOf(alice), 0, "other assets still paid");
+
+        // Bob's later pro-rata excludes Alice's deferred amount.
+        (, uint256[] memory h,) = vault.holdings();
+        assertEq(h[1], halted.balanceOf(address(vault)) - owed);
+
+        halted.setIssuerPaused(false);
+        vm.prank(alice);
+        vault.claimDeferred(address(halted), alice);
+        assertEq(halted.balanceOf(alice), owed);
+        assertEq(vault.totalDeferred(address(halted)), 0);
+    }
+
+    function test_redeem_receiverFailingPolicy_defersAndCanClaimElsewhere() public {
+        MockB20Stock s = stocks[0];
+        s.setListed(alice, true); // blocklisted
+        redeemAs(alice, 1_000e18);
+        uint256 owed = vault.deferred(address(s), alice);
+        assertGt(owed, 0);
+
+        address other = makeAddr("other");
+        vm.prank(alice);
+        vm.expectRevert(BasketVault.CannotHold.selector);
+        vault.claimDeferred(address(s), alice);
+
+        vm.prank(alice);
+        vault.claimDeferred(address(s), other);
+        assertEq(s.balanceOf(other), owed);
     }
 
     function test_redeem_feeGoesToRouterInKind() public {
@@ -128,5 +194,15 @@ contract BasketVaultRedeemTest is Fixture {
         vm.prank(alice);
         vm.expectRevert();
         vault.redeemInKind(bal + 1, mins, alice);
+    }
+
+    function test_redeem_lastHolderTakesEverythingMinusFee() public {
+        redeemAs(bob, token.balanceOf(bob));
+        redeemAs(alice, token.balanceOf(alice));
+        assertEq(token.totalSupply(), 0);
+        (, uint256[] memory h,) = vault.holdings();
+        for (uint256 i; i < h.length; ++i) {
+            assertEq(h[i], 0, "vault emptied (fees went to router)");
+        }
     }
 }

@@ -22,6 +22,9 @@ interface IBasketVault {
         uint256[] fees,
         uint256 supplyAfter
     );
+    /// @notice A redeemer's share of `asset` couldn't be delivered (issuer halt or holder policy); it is held for them.
+    event InKindDeferred(address indexed receiver, address indexed asset, uint256 amount);
+    event DeferredClaimed(address indexed receiver, address indexed asset, address to, uint256 amount);
     event Swept(address indexed asset, uint256 usdcIn, uint256 amountOut, uint256 navPerToken);
     event SweepSkipped(address indexed asset, uint256 usdcAmount, uint8 reason);
     event FeeAccrued(address indexed token, uint256 amount, uint8 kind);
@@ -41,6 +44,10 @@ interface IBasketVault {
         returns (address[] memory assets, uint256[] memory amounts, uint256 fee);
     function redeemInKind(uint256 tokens, uint256[] calldata minAmounts, address receiver) external;
     function navPerToken() external view returns (uint256 nav, uint64 asOf, bool fresh);
+    function holdings()
+        external
+        view
+        returns (address[] memory assets, uint256[] memory amounts, uint16[] memory targetBps);
 
     function sweep(uint256 maxUsdc) external;
 }
