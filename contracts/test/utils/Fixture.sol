@@ -150,4 +150,11 @@ abstract contract Fixture is Test {
         vm.prank(keeper);
         vault.sweep(type(uint256).max);
     }
+
+    /// Refresh every feed's timestamp at its current price.
+    function refreshFeeds() internal {
+        for (uint256 i; i < feeds.length; ++i) {
+            feeds[i].setPrice(feeds[i].answer());
+        }
+    }
 }

@@ -27,8 +27,11 @@ interface IBasketVault {
     event DeferredClaimed(address indexed receiver, address indexed asset, address to, uint256 amount);
     event Swept(address indexed asset, uint256 usdcIn, uint256 amountOut, uint256 navPerToken);
     event SweepSkipped(address indexed asset, uint256 usdcAmount, uint8 reason);
+    event NavCheckpoint(uint256 navPerToken, uint256 totalValue, uint256 supply, bool fresh, uint64 asOf);
     event FeeAccrued(address indexed token, uint256 amount, uint8 kind);
     event Paused(bool mintPaused);
+    event RedemptionQueued(uint256 indexed id, address indexed owner, uint256 tokens, uint256 lockedNav);
+    event RedemptionFilled(uint256 indexed id, address indexed receiver, uint256 usdcOut);
 
     function token() external view returns (address);
     function creator() external view returns (address);
@@ -48,6 +51,12 @@ interface IBasketVault {
         external
         view
         returns (address[] memory assets, uint256[] memory amounts, uint16[] memory targetBps);
+    function status()
+        external
+        view
+        returns (uint64 lastSweepAt, uint64 lastCheckpointAt, uint256 bufferUsdc, bool isMintPaused);
 
     function sweep(uint256 maxUsdc) external;
+    function checkpoint() external;
+    function fillQueued(uint256 maxCount) external;
 }

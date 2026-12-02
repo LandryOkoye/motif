@@ -4,6 +4,7 @@ pragma solidity ^0.8.24;
 import {Fixture} from "../utils/Fixture.sol";
 import {BasketVault} from "../../src/core/BasketVault.sol";
 import {MockB20Stock} from "../../src/mocks/MockB20Stock.sol";
+import {IAssetRegistry} from "../../src/interfaces/IAssetRegistry.sol";
 
 contract BasketVaultMintTest is Fixture {
     function test_firstMint_paysInitialNavPlusFee() public {
@@ -47,6 +48,16 @@ contract BasketVaultMintTest is Fixture {
         assertGe(afterNav, before);
     }
 
+    function test_mint_revertsWhenOracleStale() public {
+        mintAs(alice, 1_000e6);
+        sweepAll(); // vault now holds stocks, so NAV depends on prices
+        vm.warp(block.timestamp + STALENESS + 1);
+        fund(bob, 100e6);
+        vm.prank(bob);
+        vm.expectRevert(BasketVault.StaleOracle.selector);
+        vault.mint(100e6, 0, bob);
+    }
+
     function test_mint_revertsWhenPaused() public {
         vm.prank(admin);
         vault.setMintPaused(true);
@@ -67,6 +78,26 @@ contract BasketVaultMintTest is Fixture {
         vm.prank(alice);
         vm.expectRevert(BasketVault.NotGuardian.selector);
         vault.setMintPaused(true);
+    }
+
+    /// Coinbase feeds price one raw token with the multiplier already applied, so a multiplier update on its
+    /// own (dividend reinvested, split) must not move NAV; the feed update that accompanies it does.
+    function test_multiplierChangeAloneDoesNotMoveNav() public {
+        mintAs(alice, 10_000e6);
+        sweepAll();
+        (uint256 before,,) = vault.navPerToken();
+        stocks[0].setMultiplier(2e18);
+        (uint256 afterNav,,) = vault.navPerToken();
+        assertEq(afterNav, before);
+    }
+
+    function test_navMovesWithStockPrice() public {
+        mintAs(alice, 10_000e6);
+        sweepAll();
+        (uint256 before,,) = vault.navPerToken();
+        feeds[0].setPrice(500e8); // COIN doubles
+        (uint256 afterNav,,) = vault.navPerToken();
+        assertGt(afterNav, before);
     }
 }
 
@@ -205,4 +236,93 @@ contract BasketVaultRedeemTest is Fixture {
             assertEq(h[i], 0, "vault emptied (fees went to router)");
         }
     }
+}
+
+contract BasketVaultKeeperTest is Fixture {
+    function setUp() public override {
+        super.setUp();
+        mintAs(alice, 100_000e6);
+    }
+
+    function test_sweep_rejectsRandomCallerBeforeGracePeriod() public {
+        vm.prank(alice);
+        vm.expectRevert(BasketVault.NotKeeper.selector);
+        vault.sweep(type(uint256).max);
+    }
+
+    function test_sweep_acceptsAnyoneAfterGracePeriod() public {
+        vm.warp(block.timestamp + GRACE);
+        refreshFeeds();
+        vm.prank(alice);
+        vault.sweep(type(uint256).max);
+        (uint64 lastSweep,,,) = vault.status();
+        assertEq(lastSweep, block.timestamp);
+    }
+
+    function test_keeperSuccess_resetsGracePeriod() public {
+        vm.warp(block.timestamp + GRACE - 1);
+        sweepAll();
+        vm.warp(block.timestamp + GRACE - 1);
+        vm.prank(alice);
+        vm.expectRevert(BasketVault.NotKeeper.selector);
+        vault.checkpoint();
+    }
+
+    function test_sweep_buysTowardTargetWeightsAndKeepsBuffer() public {
+        sweepAll();
+        (address[] memory assets, uint256[] memory h, uint16[] memory w) = vault.holdings();
+        (uint256 total,,) = vault.totalValue();
+        uint256 buffer = h[h.length - 1];
+        assertApproxEqRel(buffer * 1e12, total * 200 / 10_000, 0.01e18, "~2% buffer");
+        for (uint256 i; i < assets.length - 1; ++i) {
+            (uint256 v,,) = adapter.valueOf(assets[i], h[i]);
+            assertApproxEqRel(v, total * w[i] / 10_000 * 98 / 100, 0.01e18, "component near target");
+        }
+    }
+
+    function test_sweep_holdsUsdcWhenBandBreached() public {
+        dex.setSkew(address(stocks[0]), 200); // 2% above oracle, band is 1%
+        uint256 bufferBefore = usdc.balanceOf(address(vault));
+        sweepAll();
+        assertEq(stocks[0].balanceOf(address(vault)), 0, "no COIN bought outside band");
+        assertGt(stocks[1].balanceOf(address(vault)), 0, "others still bought");
+        assertGt(usdc.balanceOf(address(vault)), bufferBefore * 40 / 100, "COIN's share stays as USDC");
+    }
+
+    function test_sweep_respectsPerSweepCap() public {
+        IAssetRegistry.AssetConfig memory c = registry.config(address(stocks[0]));
+        c.perSweepCapUsdc = 1_000e6;
+        vm.prank(admin);
+        registry.update(address(stocks[0]), c);
+        sweepAll();
+        (uint256 v,,) = adapter.valueOf(address(stocks[0]), stocks[0].balanceOf(address(vault)));
+        assertLe(v, 1_000e18 + 1e18);
+    }
+
+    function test_sweep_respectsFloatCap() public {
+        IAssetRegistry.AssetConfig memory c = registry.config(address(stocks[0]));
+        c.floatCapBps = 1; // 0.01% of supply
+        vm.prank(admin);
+        registry.update(address(stocks[0]), c);
+        sweepAll();
+        uint256 cap = stocks[0].totalSupply() * 1 / 10_000;
+        assertLe(stocks[0].balanceOf(address(vault)), cap + 1);
+    }
+
+    function test_sweep_skipsWhenOracleStale() public {
+        mintAs(bob, 1_000e6);
+        vm.warp(block.timestamp + STALENESS + 1);
+        uint256 before = usdc.balanceOf(address(vault));
+        sweepAll();
+        assertEq(usdc.balanceOf(address(vault)), before);
+    }
+
+    function test_checkpoint_emitsNav() public {
+        vm.expectEmit(false, false, false, false, address(vault));
+        emit NavCheckpoint(0, 0, 0, true, 0);
+        vm.prank(keeper);
+        vault.checkpoint();
+    }
+
+    event NavCheckpoint(uint256 navPerToken, uint256 totalValue, uint256 supply, bool fresh, uint64 asOf);
 }

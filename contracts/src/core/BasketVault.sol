@@ -81,6 +81,7 @@ contract BasketVault is IBasketVault, Initializable, ReentrancyGuardTransient {
 
     bool public mintPaused;
     uint64 public lastSweep;
+    uint64 public lastCheckpoint;
     uint64 public lastKeeperAction;
 
     /// asset => receiver => amount owed from a redemption that couldn't be delivered
@@ -210,6 +211,15 @@ contract BasketVault is IBasketVault, Initializable, ReentrancyGuardTransient {
         fee = Math.mulDiv(tokens, params.cashOutFeeBps, BPS, Math.Rounding.Ceil);
     }
 
+    /// @inheritdoc IBasketVault
+    function status()
+        external
+        view
+        returns (uint64 lastSweepAt, uint64 lastCheckpointAt, uint256 bufferUsdc, bool isMintPaused)
+    {
+        return (lastSweep, lastCheckpoint, _holdingOf(address(usdc)), mintPaused);
+    }
+
     // ---------------------------------------------------------------- mint
 
     /// @inheritdoc IBasketVault
@@ -311,6 +321,18 @@ contract BasketVault is IBasketVault, Initializable, ReentrancyGuardTransient {
             if (alloc > 0) _buyComponent(_components[i], alloc);
         }
     }
+
+    /// @inheritdoc IBasketVault
+    function checkpoint() external onlyKeeper {
+        lastCheckpoint = uint64(block.timestamp);
+        (uint256 value, uint64 asOf, bool fresh) = totalValue();
+        uint256 supply = _token.totalSupply();
+        emit NavCheckpoint(_navFrom(value, Math.Rounding.Floor), value, supply, fresh, asOf);
+    }
+
+    /// @inheritdoc IBasketVault
+    /// @dev Queued cash redemption arrives in M3; until then the queue is always empty.
+    function fillQueued(uint256) external onlyKeeper {}
 
     /// @notice Whether `sweep` has buffer to spend now (used by MotifUpkeep.checkUpkeep).
     function sweepNeeded() external view returns (bool) {
