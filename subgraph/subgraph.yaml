@@ -1,0 +1,132 @@
+specVersion: 1.2.0
+description: Motif — memecoins backed by stock baskets on Base
+repository: https://github.com/motif
+schema:
+  file: ./schema.graphql
+indexerHints:
+  prune: auto
+dataSources:
+  - kind: ethereum
+    name: MotifFactory
+    network: anvil
+    source:
+      abi: MotifFactory
+      address: "0x2279B7A0a67DB372996a5FaB50D91eAA73d2eBe6"
+      startBlock: 22
+    mapping:
+      kind: ethereum/events
+      apiVersion: 0.0.9
+      language: wasm/assemblyscript
+      entities:
+        - Motif
+        - BasketComponent
+        - Creator
+      abis:
+        - name: MotifFactory
+          file: ./abis/MotifFactory.json
+      eventHandlers:
+        - event: MotifCreated(indexed address,indexed address,indexed
+            address,uint256,string,string,string,string,address[],uint16[],uint8,uint8)
+          handler: handleMotifCreated
+      file: ./src/factory.ts
+  - kind: ethereum
+    name: AssetRegistry
+    network: anvil
+    source:
+      abi: AssetRegistry
+      address: "0xe7f1725E7734CE288F8367e1Bb143E90bb3F0512"
+      startBlock: 22
+    mapping:
+      kind: ethereum/events
+      apiVersion: 0.0.9
+      language: wasm/assemblyscript
+      entities:
+        - Asset
+      abis:
+        - name: AssetRegistry
+          file: ./abis/AssetRegistry.json
+        - name: ERC20
+          file: ./abis/ERC20.json
+      eventHandlers:
+        - event: AssetListed(indexed
+            address,(address,address,uint32,uint16,uint16,uint128,uint8))
+          handler: handleAssetListed
+        - event: AssetUpdated(indexed
+            address,(address,address,uint32,uint16,uint16,uint128,uint8))
+          handler: handleAssetUpdated
+      file: ./src/registry.ts
+  - kind: ethereum
+    name: FeeRouter
+    network: anvil
+    source:
+      abi: FeeRouter
+      address: "0x5FC8d32690cc91D4c39d9d3abcBD16989F875707"
+      startBlock: 22
+    mapping:
+      kind: ethereum/events
+      apiVersion: 0.0.9
+      language: wasm/assemblyscript
+      entities:
+        - CreatorEarning
+      abis:
+        - name: FeeRouter
+          file: ./abis/FeeRouter.json
+      eventHandlers:
+        - event: FeeAccrued(indexed address,indexed address,indexed address,uint256,uint8)
+          handler: handleFeeAccrued
+        - event: Claimed(indexed address,indexed address,uint256)
+          handler: handleClaimed
+      file: ./src/feeRouter.ts
+templates:
+  - kind: ethereum
+    name: BasketVault
+    network: anvil
+    source:
+      abi: BasketVault
+    mapping:
+      kind: ethereum/events
+      apiVersion: 0.0.9
+      language: wasm/assemblyscript
+      entities:
+        - Motif
+        - Trade
+        - NavPoint
+        - Position
+        - DailyMotifStat
+      abis:
+        - name: BasketVault
+          file: ./abis/BasketVault.json
+      eventHandlers:
+        - event: Minted(indexed address,indexed
+            address,uint256,uint256,uint256,uint256,uint256,uint256)
+          handler: handleMinted
+        - event: Redeemed(indexed address,indexed
+            address,uint256,address[],uint256[],uint256[],uint256)
+          handler: handleRedeemed
+        - event: Swept(indexed address,uint256,uint256,uint256)
+          handler: handleSwept
+        - event: NavCheckpoint(uint256,uint256,uint256,bool,uint64)
+          handler: handleNavCheckpoint
+        - event: Paused(bool)
+          handler: handlePaused
+      file: ./src/vault.ts
+  - kind: ethereum
+    name: MotifToken
+    network: anvil
+    source:
+      abi: MotifToken
+    mapping:
+      kind: ethereum/events
+      apiVersion: 0.0.9
+      language: wasm/assemblyscript
+      entities:
+        - Holder
+        - Position
+        - Motif
+      abis:
+        - name: MotifToken
+          file: ./abis/MotifToken.json
+      eventHandlers:
+        - event: Transfer(indexed address,indexed address,uint256)
+          handler: handleTransfer
+      file: ./src/token.ts

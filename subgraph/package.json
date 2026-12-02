@@ -1,0 +1,17 @@
+{
+  "name": "@motif/subgraph",
+  "private": true,
+  "license": "MIT",
+  "scripts": {
+    "abis": "node scripts/abis.mjs",
+    "networks": "node scripts/networks.mjs",
+    "codegen": "graph codegen",
+    "build": "graph build --network anvil",
+    "create-local": "graph create --node http://localhost:8020/ motif",
+    "deploy-local": "graph deploy --node http://localhost:8020/ --ipfs http://localhost:5001 --network anvil --version-label v0.0.1 motif"
+  },
+  "devDependencies": {
+    "@graphprotocol/graph-cli": "0.98.1",
+    "@graphprotocol/graph-ts": "0.38.2"
+  }
+}
