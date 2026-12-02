@@ -1,0 +1,205 @@
+# Seams
+
+The files where the backend and frontend meet (BuildPlan §5). The backend owns all of them.
+
+- **Frontend:** to ask for a change, add an entry under [Requested](#requested).
+- **Backend:** check Requested at the start of every session, make the change, move the entry to [Done](#done), and note anything that breaks.
+- After **S0**, every breaking change gets an entry here *before* the code lands.
+
+**Status: Seam v0 — DRAFT, not frozen.** It freezes at S0, once the frontend has read it and agreed.
+
+---
+
+## Seam v0
+
+### Where things live
+
+| Seam | File | Regenerate with |
+|---|---|---|
+| Contract ABIs | `contracts/out/<Name>.sol/<Name>.json` (Foundry) | `just build` → frontend runs `pnpm gen` (`@wagmi/cli` Foundry plugin) |
+| Addresses | `deployments/<chainId>.json` | `just deploy` (Anvil: `just dev`) |
+| Subgraph schema | `subgraph/schema.graphql` | frontend runs `graphql-codegen` |
+| Subgraph endpoint | `subgraphUrl` in `deployments/<chainId>.json` | — |
+| Local stack | `just dev` | — |
+| Demo data | `contracts/script/Seed.s.sol` | `just seed` |
+
+### Units (everywhere: contracts, events, subgraph)
+
+| Quantity | Type | Decimals |
+|---|---|---|
+| USDC amounts (`usdcIn`, fees in USDC, buffer, launch fee) | `uint256` | **6** |
+| Motif token amounts (supply, balances, `tokensOut`) | `uint256` | **18** |
+| Stock amounts (Coinbase B20 and the mocks) | `uint256` | **8** (read `decimals()`; don't hard-code) |
+| `navPerToken`, `pricePerToken`, oracle prices, USD values | `uint256` | **18** (1e18 = $1.00) |
+| Weights and fees | `uint16` bps | 10,000 = 100% |
+| Timestamps | `uint64` | seconds |
+
+### Contract ABI
+
+These are the frontend-facing functions. Full ABIs are in `contracts/out/`.
+
+**MotifFactory**
+
+```solidity
+struct MotifParams {
+    string name;
+    string symbol;          // 2–10 chars, A–Z and 0–9 only
+    string story;
+    string theme;
+    address[] assets;       // 2–10, each Active in AssetRegistry, no duplicates
+    uint16[] weightsBps;    // each > 0, sum = 10_000
+    uint8 motifClass;       // 0 = Open (only value in v1)
+    uint8 dividendMode;     // 0 = reinvest (only value in v1)
+}
+function createMotif(MotifParams calldata p) external returns (address token, address vault);
+function motifCount() external view returns (uint256);
+function motifs(uint256 offset, uint256 limit) external view returns (address[] memory vaults);
+function tokenOfVault(address vault) external view returns (address);
+function symbolStatus(string calldata symbol) external view returns (uint8); // 0 ok, 1 bad format, 2 blocked, 3 taken
+function launchFeeUsdc() external view returns (uint256); // approve this much USDC to the factory before createMotif
+function defaults() external view returns (uint64 alpha, uint128 k, uint16 mintFeeBps, uint16 cashOutFeeBps, uint16 bufferTargetBps, uint128 initialNav);
+```
+
+Launch wizard validation should mirror the factory's custom errors: `ComponentCount`, `WeightsSum`, `ZeroWeight`, `DuplicateAsset`, `AssetNotActive`, `InvalidSymbol`, `SymbolBlocked`, `SymbolTaken`, `EmptyName`. Every real stock ticker is blocklisted as a motif symbol.
+
+**BasketVault** (one per motif; `motifs()` returns vault addresses, and the vault is the motif's id everywhere)
+
+```solidity
+function token() external view returns (address);
+function creator() external view returns (address);
+function components() external view returns (address[] memory);
+
+// Quotes. Use these (not subgraph numbers) on confirm screens.
+function previewMint(uint256 usdcIn) external view returns (uint256 tokensOut, uint256 fee, uint256 pricePerToken);
+function previewRedeem(uint256 tokens) external view returns (address[] memory assets, uint256[] memory amounts, uint256 fee);
+
+// Writes
+function mint(uint256 usdcIn, uint256 minTokensOut, address receiver) external returns (uint256 tokensOut); // approve usdcIn to the vault first
+function redeemInKind(uint256 tokens, uint256[] calldata minAmounts, address receiver) external;           // no approval needed
+function claimDeferred(address asset, address to) external;
+
+// Live values
+function navPerToken() external view returns (uint256 nav, uint64 asOf, bool fresh);
+function totalValue() external view returns (uint256 value, uint64 asOf, bool fresh);
+function holdings() external view returns (address[] memory assets, uint256[] memory amounts, uint16[] memory targetBps);
+function status() external view returns (uint64 lastSweepAt, uint64 lastCheckpointAt, uint256 bufferUsdc, bool isMintPaused);
+function params() external view returns (uint64 alpha, uint128 k, uint16 mintFeeBps, uint16 cashOutFeeBps, uint16 bufferTargetBps, uint128 initialNav);
+function deferred(address asset, address receiver) external view returns (uint256);
+
+// Automation (Chainlink forwarder only; anyone after keeperGracePeriod with no keeper success)
+function sweep(uint256 maxUsdc) external;
+function checkpoint() external;
+function fillQueued(uint256 maxCount) external; // no-op until M3
+```
+
+Rules the UI depends on:
+
+- **Ordering:** `holdings()`, `previewRedeem()` and `minAmounts` all use the same order: **components in basket order, then USDC last**. USDC's `targetBps` is 0.
+- **`previewMint` reverts with `StaleOracle()`** when any held stock's price is stale. Show "minting paused: prices stale". Redemption is never affected.
+- **`mint` reverts with `MintIsPaused()`** when a guardian paused minting. Check `status().isMintPaused` first.
+- **`pricePerToken` includes the mint fee.** Floor and max loss to hype (BuildPlan §6):
+  - `floor = navPerToken × (1 − cashOutFeeBps / 10_000)`
+  - `maxLossToHype = 1 − floor / pricePerToken`
+- **`previewRedeem().fee` is informational:** it's the cash-out fee in motif tokens. The fee is actually taken in kind from each asset, and `amounts` are already net of it.
+- **Deferred delivery:** if a stock can't be delivered (issuer paused it, or the receiver is on Coinbase's blocklist), the redeem still succeeds. That share goes to `deferred(asset, receiver)` and an `InKindDeferred` event fires. Show a "Claim" button that calls `claimDeferred(asset, to)`.
+- **Slippage:** set `minTokensOut` and `minAmounts` from the preview minus your tolerance. Both revert with `Slippage()`.
+
+**Events** (all indexed by the subgraph)
+
+| Contract | Event |
+|---|---|
+| MotifFactory | `MotifCreated(vault indexed, token indexed, creator indexed, index, name, symbol, story, theme, assets, weightsBps, motifClass, dividendMode)` |
+| BasketVault | `Minted(payer indexed, receiver indexed, usdcIn, fee, tokensOut, pricePerToken, navPerToken, supplyAfter)` |
+| BasketVault | `Redeemed(owner indexed, receiver indexed, tokens, assets, amounts, fees, supplyAfter)` |
+| BasketVault | `Swept(asset indexed, usdcIn, amountOut, navPerToken)`, `SweepSkipped(asset indexed, usdcAmount, reason)` (reason 1 inactive, 2 stale, 3 float cap, 4 trade failed) |
+| BasketVault | `NavCheckpoint(navPerToken, totalValue, supply, fresh, asOf)`, `Paused(mintPaused)` |
+| BasketVault | `InKindDeferred(receiver indexed, asset indexed, amount)`, `DeferredClaimed(receiver indexed, asset indexed, to, amount)` |
+| BasketVault | `FeeAccrued(token indexed, amount, kind)`; M3: `RedemptionQueued`, `RedemptionFilled` |
+| FeeRouter | `FeeAccrued(vault indexed, token indexed, recipient indexed, amount, kind)`, `Claimed(recipient indexed, token indexed, amount)` |
+| AssetRegistry | `AssetListed(asset indexed, config)`, `AssetUpdated(asset indexed, config)` |
+
+**FeeRouter** (creator dashboard)
+
+```solidity
+function claimable(address recipient, address token) external view returns (uint256);
+function claim(address token) external returns (uint256);
+function claimTo(address token, address to) external returns (uint256);
+```
+
+Fee kinds: 0 Launch, 1 Mint, 2 Holding, 3 CashOut, 4 KeeperBounty. Creators earn in USDC (mint fee) and, from M3, in stocks (holding fee).
+
+**AssetRegistry** (basket builder)
+
+```solidity
+function assets() external view returns (address[] memory);
+function isActive(address asset) external view returns (bool);
+function config(address asset) external view returns (AssetConfig memory); // adapter, feed, stalenessLimit, floatCapBps, bandBps, perSweepCapUsdc, status
+```
+
+`status`: 0 Unlisted, 1 Active, 2 Paused, 3 WindDown. Read a stock's ticker and name from the token's own `symbol()` / `name()`. Company names and sectors are in `deployments/<chainId>.json`.
+
+### `deployments/<chainId>.json`
+
+```json
+{
+  "chainId": 31337,
+  "startBlock": 0,
+  "deployer": "0x…",
+  "keeper": "0x…",
+  "treasury": "0x…",
+  "mockIssuer": true,
+  "subgraphUrl": "http://localhost:8000/subgraphs/name/motif",
+  "contracts": {
+    "MotifFactory": "0x…", "AssetRegistry": "0x…", "NavOracle": "0x…", "FeeRouter": "0x…",
+    "USDC": "0x…", "IssuerAdapter": "0x…", "MockDex": "0x…",
+    "MotifTokenImpl": "0x…", "BasketVaultImpl": "0x…"
+  },
+  "assets": {
+    "NVDA": { "token": "0x…", "feed": "0x…", "name": "NVIDIA", "sector": "Semiconductors" }
+  }
+}
+```
+
+`MockDex` exists only while `mockIssuer` is true. Anvil addresses are deterministic, and `deployments/31337.json` is committed.
+
+### Subgraph
+
+The schema is `subgraph/schema.graphql`: `Motif`, `BasketComponent`, `Asset`, `Trade`, `NavPoint`, `Holder`, `Position`, `Creator`, `CreatorEarning`, `DailyMotifStat`. Ids are the vault address for `Motif`, and byte concatenations for composite entities (each type's description says which).
+
+**M0 mapping coverage:** every entity is filled from events. Known gaps until M2:
+- `Motif.navPerToken` only updates on mint, sweep and checkpoint.
+- `DailyMotifStat.navOpen` is the NAV at the first event of the day.
+- `Position.usdcPaid` is credited to the mint *receiver*.
+
+### Local stack (`just dev`)
+
+- Anvil at `http://127.0.0.1:8545`, chain 31337, 1-second blocks.
+- graph-node at `http://localhost:8000/subgraphs/name/motif`.
+- Wallets come from Anvil's standard mnemonic:
+  - **0** deployer and guardian
+  - **1–5** test buyers
+  - **6–8** creators of the three seed motifs
+  - **9** keeper
+- `just price NVDA 200` changes a mock stock price, and the floor moves on the next read.
+- `just keep` runs a sweep and checkpoint on every motif.
+- `just prices-refresh` re-stamps all feeds.
+
+### Demo data (`Seed.s.sol`)
+
+| Motif | Basket | Creator |
+|---|---|---|
+| `$ONCHAIN` Onchain Economy | COIN 40%, CRCL 30%, MSTR 30% | wallet 6 |
+| `$ROBOTAXI` Robotaxi | TSLA 40%, GOOGL 35%, NVDA 25% | wallet 7 |
+| `$AISUPER` AI Supercycle | NVDA 30%, MSFT 25%, META 25%, AMZN 20% | wallet 8 |
+
+Wallets 1–5 then buy into all three. The keeper sweeps and checkpoints each motif. Wallet 2 redeems a third of its `$ONCHAIN`, wallet 4 a quarter of its `$ROBOTAXI`, and wallet 5 all of its `$AISUPER`.
+
+---
+
+## Requested
+
+*(Frontend: add requests here, newest first, with what you need and why.)*
+
+## Done
+
+- **2026-12-02:** Seam v0 drafted (backend). Waiting for frontend review before freezing at S0.
