@@ -7,6 +7,7 @@ import {MotifFactory} from "../src/core/MotifFactory.sol";
 import {BasketVault} from "../src/core/BasketVault.sol";
 import {MotifToken} from "../src/core/MotifToken.sol";
 import {MockUSDC} from "../src/mocks/MockUSDC.sol";
+import {MotifUpkeep} from "../src/automation/MotifUpkeep.sol";
 import {IMotifFactory} from "../src/interfaces/IMotifFactory.sol";
 
 /// @notice Seeds the 3 demo motifs (BuildPlan §5) with buys and redemptions from 5 test wallets.
@@ -19,12 +20,14 @@ contract Seed is Script {
     string internal json;
     MotifFactory internal factory;
     MockUSDC internal usdc;
+    MotifUpkeep internal upkeep;
 
     function run() external {
         require(block.chainid == 31337, "Seed: Anvil only");
         json = vm.readFile(string.concat(vm.projectRoot(), "/../deployments/31337.json"));
         factory = MotifFactory(vm.parseJsonAddress(json, ".contracts.MotifFactory"));
         usdc = MockUSDC(vm.parseJsonAddress(json, ".contracts.USDC"));
+        upkeep = MotifUpkeep(vm.parseJsonAddress(json, ".contracts.MotifUpkeep"));
 
         string[] memory a1 = new string[](3);
         (a1[0], a1[1], a1[2]) = ("COIN", "CRCL", "MSTR");
@@ -153,10 +156,13 @@ contract Seed is Script {
         vault.redeemInKind(tokens, amounts, me);
     }
 
+    /// What Chainlink Automation does: the forwarder (wallet 9 locally) runs both upkeep jobs for the vault.
     function _keep(BasketVault vault) internal {
+        address[] memory one = new address[](1);
+        one[0] = address(vault);
         vm.startBroadcast(_key(9));
-        vault.sweep(type(uint256).max);
-        vault.checkpoint();
+        upkeep.performUpkeep(abi.encode(upkeep.JOB_SWEEP(), one));
+        upkeep.performUpkeep(abi.encode(upkeep.JOB_CHECKPOINT(), one));
         vm.stopBroadcast();
     }
 }

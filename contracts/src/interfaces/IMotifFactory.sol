@@ -31,6 +31,7 @@ interface IMotifFactory {
     function createMotif(MotifParams calldata p) external returns (address token, address vault);
     function motifCount() external view returns (uint256);
     function motifs(uint256 offset, uint256 limit) external view returns (address[] memory vaults);
+    function isMotifVault(address vault) external view returns (bool);
 
     // protocol-wide settings vaults read
     function keeperForwarder() external view returns (address);

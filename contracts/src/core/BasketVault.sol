@@ -347,10 +347,11 @@ contract BasketVault is IBasketVault, Initializable, ReentrancyGuardTransient {
         _buyComponent(asset, alloc);
     }
 
-    /// @notice Whether `sweep` has buffer to spend now (used by MotifUpkeep.checkUpkeep).
-    function sweepNeeded() external view returns (bool) {
+    /// @notice USDC `sweep` would spend now (0 if prices are stale or no component is under target).
+    /// MotifUpkeep compares it with its minimum so rounding dust doesn't trigger an upkeep every block.
+    function sweepableUsdc() external view returns (uint256) {
         (uint256 spendable,, uint256 deficitSum) = _sweepPlan(type(uint256).max);
-        return spendable > 0 && deficitSum > 0;
+        return deficitSum > 0 ? spendable : 0;
     }
 
     // ---------------------------------------------------------------- guardian

@@ -6,6 +6,7 @@ import {Script, console2} from "forge-std/Script.sol";
 import {MotifFactory} from "../src/core/MotifFactory.sol";
 import {BasketVault} from "../src/core/BasketVault.sol";
 import {FeeRouter} from "../src/core/FeeRouter.sol";
+import {MotifUpkeep} from "../src/automation/MotifUpkeep.sol";
 import {AssetRegistry} from "../src/registry/AssetRegistry.sol";
 import {NavOracle} from "../src/oracle/NavOracle.sol";
 import {MockIssuerAdapter} from "../src/adapters/MockIssuerAdapter.sol";
@@ -20,7 +21,8 @@ import {IFeeRouter} from "../src/interfaces/IFeeRouter.sol";
 ///
 /// Env (all optional on Anvil):
 ///   DEPLOYER_KEY   private key; defaults to Anvil account 0
-///   KEEPER         keeper forwarder; defaults to Anvil account 9 (MotifUpkeep replaces it in M2)
+///   KEEPER         address allowed to call MotifUpkeep.performUpkeep (the Chainlink forwarder once the
+///                  upkeeps are registered); defaults to Anvil account 9
 ///   TREASURY       protocol fee recipient; defaults to the deployer
 ///   SUBGRAPH_URL   written into the deployment file
 contract Deploy is Script {
@@ -40,6 +42,7 @@ contract Deploy is Script {
     MockIssuerAdapter internal adapter;
     FeeRouter internal router;
     MotifFactory internal factory;
+    MotifUpkeep internal upkeep;
 
     string internal assetsJson;
 
@@ -75,7 +78,10 @@ contract Deploy is Script {
             6 hours
         );
         router.registerFactory(address(factory));
-        factory.setKeeper(keeper, 6 hours);
+        // Vaults take keeper jobs from the upkeep; the upkeep takes them from its forwarder(s).
+        upkeep = new MotifUpkeep(deployer, factory, 1 hours, 10, 100e6);
+        upkeep.setForwarder(keeper, true);
+        factory.setKeeper(address(upkeep), 6 hours);
 
         Ticker[] memory tickers = _tickers();
         string[] memory blocked = new string[](tickers.length);
@@ -125,6 +131,7 @@ contract Deploy is Script {
         vm.serializeAddress(c, "USDC", address(usdc));
         vm.serializeAddress(c, "IssuerAdapter", address(adapter));
         vm.serializeAddress(c, "MockDex", address(dex));
+        vm.serializeAddress(c, "MotifUpkeep", address(upkeep));
         vm.serializeAddress(c, "MotifTokenImpl", factory.tokenImplementation());
         string memory contractsJson = vm.serializeAddress(c, "BasketVaultImpl", factory.vaultImplementation());
 
