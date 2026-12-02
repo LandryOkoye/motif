@@ -6,7 +6,7 @@ import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {Fixture} from "../utils/Fixture.sol";
 import {VaultHandler} from "./VaultHandler.sol";
 
-/// @notice BasketVault invariants 1–5 (BuildPlan §6). Invariant 6 (sweep bounds) arrives with M2.
+/// @notice BasketVault invariants 1–6 (BuildPlan §6).
 contract VaultInvariantsTest is Fixture {
     VaultHandler internal handler;
 
@@ -20,7 +20,7 @@ contract VaultInvariantsTest is Fixture {
 
         address[] memory actors = new address[](4);
         (actors[0], actors[1], actors[2], actors[3]) = (alice, bob, makeAddr("carol"), makeAddr("dave"));
-        handler = new VaultHandler(vault, feeds, admin, keeper, actors);
+        handler = new VaultHandler(vault, feeds, admin, keeper, actors, dex);
         targetContract(address(handler));
     }
 
@@ -78,5 +78,10 @@ contract VaultInvariantsTest is Fixture {
             );
         }
         assertFalse(handler.sweepWrongWay(), "a sweep took stocks out or USDC in");
+    }
+
+    /// 6. A sweep never trades outside the oracle band, above the per-sweep cap or above the float cap.
+    function invariant_sweepStaysInBounds() public view {
+        assertFalse(handler.sweepOutOfBounds(), "a sweep traded outside the band or above a cap");
     }
 }

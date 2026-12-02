@@ -1,17 +1,21 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.24;
 
-import {Test} from "forge-std/Test.sol";
+import {Test, Vm} from "forge-std/Test.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 
 import {BasketVault} from "../../src/core/BasketVault.sol";
 import {MotifToken} from "../../src/core/MotifToken.sol";
 import {MockUSDC} from "../../src/mocks/MockUSDC.sol";
 import {MockAggregator} from "../../src/mocks/MockAggregator.sol";
+import {MockDex} from "../../src/mocks/MockDex.sol";
+import {IAssetRegistry} from "../../src/interfaces/IAssetRegistry.sol";
+import {AssetRegistry} from "../../src/registry/AssetRegistry.sol";
+import {IIssuerAdapter} from "../../src/interfaces/IIssuerAdapter.sol";
 
 /// @notice Drives one motif through random mints, redemptions, sweeps, price moves, time jumps, mint pauses
 /// and hostile calls. Every check that needs a before/after view is done here and recorded in a ghost
-/// variable; the invariant contract asserts on them (BuildPlan §6, invariants 1–5).
+/// variable; the invariant contract asserts on them (BuildPlan §6, invariants 1–6).
 contract VaultHandler is Test {
     BasketVault public immutable vault;
     MotifToken public immutable token;
@@ -19,6 +23,8 @@ contract VaultHandler is Test {
     address public immutable admin;
     address public immutable keeper;
     uint16 public immutable cashOutFeeBps;
+    MockDex public immutable dex;
+    IAssetRegistry public immutable registry;
 
     MockAggregator[] internal _feeds;
     address[] internal _actors;
@@ -37,6 +43,8 @@ contract VaultHandler is Test {
     mapping(address => uint256) public expectedBalance;
     /// Invariant 5: a sweep moved value the wrong way (USDC in, or stocks out).
     bool public sweepWrongWay;
+    /// Invariant 6: a sweep trade broke the oracle band, the per-sweep cap or the float cap.
+    bool public sweepOutOfBounds;
 
     mapping(bytes32 => uint256) public calls;
 
@@ -45,8 +53,11 @@ contract VaultHandler is Test {
         MockAggregator[] memory feeds_,
         address admin_,
         address keeper_,
-        address[] memory actors_
+        address[] memory actors_,
+        MockDex dex_
     ) {
+        dex = dex_;
+        registry = vault_.registry();
         vault = vault_;
         token = MotifToken(vault_.token());
         usdc = MockUSDC(address(vault_.usdc()));
@@ -137,11 +148,15 @@ contract VaultHandler is Test {
         calls["sweep"]++;
         uint256 n = _assets.length;
         uint256[] memory before = new uint256[](n);
+        uint256[] memory supplyBefore = new uint256[](n);
         for (uint256 i; i < n; ++i) {
             before[i] = IERC20(_assets[i]).balanceOf(address(vault));
+            supplyBefore[i] = IERC20(_assets[i]).totalSupply();
         }
+        vm.recordLogs();
         vm.prank(keeper);
         try vault.sweep(bound(maxUsdc, 0, type(uint128).max)) {} catch {}
+        _checkSweptTrades(before, supplyBefore);
         for (uint256 i; i < n; ++i) {
             uint256 nowBal = IERC20(_assets[i]).balanceOf(address(vault));
             bool isUsdc = i == n - 1;
@@ -182,6 +197,24 @@ contract VaultHandler is Test {
         vault.setMintPaused(!paused);
     }
 
+    /// Push a component's DEX price up to 5% away from the oracle, either way (the band is 1%).
+    function skewDex(uint256 assetSeed, int256 bps) external {
+        calls["skewDex"]++;
+        dex.setSkew(_assets[assetSeed % (_assets.length - 1)], bound(bps, -500, 500));
+    }
+
+    /// Tighten or loosen a component's per-sweep cap, float cap and band.
+    function setCaps(uint256 assetSeed, uint256 perSweepUsdc, uint256 floatBps, uint256 bandBps) external {
+        calls["setCaps"]++;
+        address asset = _assets[assetSeed % (_assets.length - 1)];
+        IAssetRegistry.AssetConfig memory c = registry.config(asset);
+        c.perSweepCapUsdc = uint128(bound(perSweepUsdc, 0, 2_000_000e6));
+        c.floatCapBps = uint16(bound(floatBps, 1, 10_000));
+        c.bandBps = uint16(bound(bandBps, 1, 500));
+        vm.prank(admin);
+        AssetRegistry(address(registry)).update(asset, c);
+    }
+
     // ---------------------------------------------------------------- hostile calls (must not move vault assets)
 
     function attack(uint256 actorSeed, uint256 which, uint256 amount) external {
@@ -198,6 +231,31 @@ contract VaultHandler is Test {
     }
 
     // ---------------------------------------------------------------- internals
+
+    /// Invariant 6, per Swept event: the stocks received are within the band of the oracle quote for the USDC
+    /// spent, the USDC spent is within the per-sweep cap, and the holding stays within the float cap measured
+    /// against the asset's supply before the sweep.
+    function _checkSweptTrades(uint256[] memory before, uint256[] memory supplyBefore) internal {
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+        bytes32 swept = keccak256("Swept(address,uint256,uint256,uint256)");
+        for (uint256 l; l < logs.length; ++l) {
+            if (logs[l].emitter != address(vault) || logs[l].topics[0] != swept) continue;
+            calls["swept"]++;
+            address asset = address(uint160(uint256(logs[l].topics[1])));
+            (uint256 usdcIn, uint256 amountOut,) = abi.decode(logs[l].data, (uint256, uint256, uint256));
+            IAssetRegistry.AssetConfig memory c = registry.config(asset);
+            (uint256 quote,) = IIssuerAdapter(c.adapter).quoteBuy(asset, usdcIn);
+            uint256 i = _indexOf(asset);
+            uint256 cap = supplyBefore[i] * c.floatCapBps / 10_000;
+            if (amountOut * 10_000 < quote * (10_000 - c.bandBps)) sweepOutOfBounds = true;
+            if (c.perSweepCapUsdc > 0 && usdcIn > c.perSweepCapUsdc) sweepOutOfBounds = true;
+            if (before[i] + amountOut > cap + 1) sweepOutOfBounds = true;
+        }
+    }
+
+    function _indexOf(address asset) internal view returns (uint256 i) {
+        while (_assets[i] != asset) ++i;
+    }
 
     function _actor(uint256 seed) internal view returns (address) {
         return _actors[seed % _actors.length];

@@ -90,6 +90,7 @@ function deferred(address asset, address receiver) external view returns (uint25
 function sweep(uint256 maxUsdc) external;
 function checkpoint() external;
 function fillQueued(uint256 maxCount) external; // no-op until M3
+function executeSweepTrade(address asset, uint256 alloc) external; // internal plumbing: only the vault may call it
 ```
 
 Rules the UI depends on:
@@ -111,7 +112,7 @@ Rules the UI depends on:
 | MotifFactory | `MotifCreated(vault indexed, token indexed, creator indexed, index, name, symbol, story, theme, assets, weightsBps, motifClass, dividendMode)` |
 | BasketVault | `Minted(payer indexed, receiver indexed, usdcIn, fee, tokensOut, pricePerToken, navPerToken, supplyAfter)` |
 | BasketVault | `Redeemed(owner indexed, receiver indexed, tokens, assets, amounts, fees, supplyAfter)` |
-| BasketVault | `Swept(asset indexed, usdcIn, amountOut, navPerToken)`, `SweepSkipped(asset indexed, usdcAmount, reason)` (reason 1 inactive, 2 stale, 3 float cap, 4 trade failed) |
+| BasketVault | `Swept(asset indexed, usdcIn, amountOut, navPerToken)`, `SweepSkipped(asset indexed, usdcAmount, reason)` (reason 1 inactive, 2 stale, 3 float cap, 4 trade failed or rolled back after a post-trade check) |
 | BasketVault | `NavCheckpoint(navPerToken, totalValue, supply, fresh, asOf)`, `Paused(mintPaused)` |
 | BasketVault | `InKindDeferred(receiver indexed, asset indexed, amount)`, `DeferredClaimed(receiver indexed, asset indexed, to, amount)` |
 | BasketVault | `FeeAccrued(token indexed, amount, kind)`; M3: `RedemptionQueued`, `RedemptionFilled` |
@@ -202,4 +203,5 @@ Wallets 1–5 then buy into all three. The keeper sweeps and checkpoints each mo
 
 ## Done
 
+- **2026-12-02:** `BasketVault.executeSweepTrade` added (backend). Each sweep trade now runs in its own call, so one trade failing a post-trade check is rolled back alone (`SweepSkipped` reason 4) instead of reverting the whole sweep. The frontend never calls it. Non-breaking.
 - **2026-12-02:** Seam v0 drafted (backend). Waiting for frontend review before freezing at S0.

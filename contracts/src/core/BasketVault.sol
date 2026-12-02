@@ -318,7 +318,14 @@ contract BasketVault is IBasketVault, Initializable, ReentrancyGuardTransient {
             if (deficits[i] == 0) continue;
             uint256 alloc =
                 Math.min(Math.mulDiv(spendable, deficits[i], deficitSum), deficits[i] / USDC_TO_WAD);
-            if (alloc > 0) _buyComponent(_components[i], alloc);
+            if (alloc == 0) continue;
+            // Each trade runs in its own call frame: if its post-trade checks fail, only that trade is
+            // rolled back and the other components still buy.
+            address asset = _components[i];
+            try this.executeSweepTrade(asset, alloc) {}
+            catch {
+                emit SweepSkipped(asset, alloc, SKIP_TRADE_FAILED);
+            }
         }
     }
 
@@ -333,6 +340,12 @@ contract BasketVault is IBasketVault, Initializable, ReentrancyGuardTransient {
     /// @inheritdoc IBasketVault
     /// @dev Queued cash redemption arrives in M3; until then the queue is always empty.
     function fillQueued(uint256) external onlyKeeper {}
+
+    /// @notice One sweep trade. Callable only by the vault itself, from `sweep`.
+    function executeSweepTrade(address asset, uint256 alloc) external {
+        if (msg.sender != address(this)) revert NotKeeper();
+        _buyComponent(asset, alloc);
+    }
 
     /// @notice Whether `sweep` has buffer to spend now (used by MotifUpkeep.checkUpkeep).
     function sweepNeeded() external view returns (bool) {
@@ -474,13 +487,15 @@ contract BasketVault is IBasketVault, Initializable, ReentrancyGuardTransient {
         uint256 held = _holdingOf(asset);
         uint256 cap = Math.mulDiv(IERC20(asset).totalSupply(), c.floatCapBps, BPS);
         uint256 room = cap > held ? cap - held : 0;
-        if (expected > room) {
-            if (room == 0) {
+        // Size against the room minus a band-sized margin, so a fill better than the oracle still fits.
+        uint256 target = Math.mulDiv(room, BPS - c.bandBps, BPS);
+        if (expected > target) {
+            if (target == 0) {
                 emit SweepSkipped(asset, alloc, SKIP_FLOAT_CAP);
                 return;
             }
-            alloc = Math.mulDiv(alloc, room, expected);
-            expected = room;
+            alloc = Math.mulDiv(alloc, target, expected);
+            expected = target;
             if (alloc == 0) {
                 emit SweepSkipped(asset, alloc, SKIP_FLOAT_CAP);
                 return;

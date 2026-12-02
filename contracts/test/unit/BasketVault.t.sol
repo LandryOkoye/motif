@@ -309,6 +309,38 @@ contract BasketVaultKeeperTest is Fixture {
         assertLe(stocks[0].balanceOf(address(vault)), cap + 1);
     }
 
+    /// A fill better than the oracle near the float cap must not overshoot the cap or block the other trades.
+    function test_sweep_favourableFillNearFloatCapStaysUnderCapAndOthersStillBuy() public {
+        IAssetRegistry.AssetConfig memory c = registry.config(address(stocks[0]));
+        c.floatCapBps = 1;
+        vm.prank(admin);
+        registry.update(address(stocks[0]), c);
+        dex.setSkew(address(stocks[0]), -50); // 0.5% better than the oracle, inside the 1% band
+        uint256 cap = stocks[0].totalSupply() * 1 / 10_000;
+        sweepAll();
+        assertGt(stocks[0].balanceOf(address(vault)), 0, "bought up to the cap");
+        assertLe(stocks[0].balanceOf(address(vault)), cap, "never above the cap");
+        assertGt(stocks[1].balanceOf(address(vault)), 0, "other components still bought");
+    }
+
+    /// A trade whose fill breaks a check after the fact is rolled back on its own.
+    function test_sweep_fillFarBetterThanOracleIsRolledBackAlone() public {
+        IAssetRegistry.AssetConfig memory c = registry.config(address(stocks[0]));
+        c.floatCapBps = 1;
+        vm.prank(admin);
+        registry.update(address(stocks[0]), c);
+        dex.setSkew(address(stocks[0]), -500); // 5% better: overshoots even the margin
+        sweepAll();
+        assertEq(stocks[0].balanceOf(address(vault)), 0, "overshooting trade rolled back");
+        assertGt(stocks[1].balanceOf(address(vault)), 0, "other components still bought");
+    }
+
+    function test_executeSweepTrade_onlyTheVault() public {
+        vm.prank(keeper);
+        vm.expectRevert(BasketVault.NotKeeper.selector);
+        vault.executeSweepTrade(address(stocks[0]), 1e6);
+    }
+
     function test_sweep_skipsWhenOracleStale() public {
         mintAs(bob, 1_000e6);
         vm.warp(block.timestamp + STALENESS + 1);
