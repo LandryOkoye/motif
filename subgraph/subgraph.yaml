@@ -12,7 +12,7 @@ dataSources:
     source:
       abi: MotifFactory
       address: "0x2279B7A0a67DB372996a5FaB50D91eAA73d2eBe6"
-      startBlock: 22
+      startBlock: 21
     mapping:
       kind: ethereum/events
       apiVersion: 0.0.9
@@ -35,7 +35,7 @@ dataSources:
     source:
       abi: AssetRegistry
       address: "0xe7f1725E7734CE288F8367e1Bb143E90bb3F0512"
-      startBlock: 22
+      startBlock: 21
     mapping:
       kind: ethereum/events
       apiVersion: 0.0.9
@@ -61,7 +61,7 @@ dataSources:
     source:
       abi: FeeRouter
       address: "0x5FC8d32690cc91D4c39d9d3abcBD16989F875707"
-      startBlock: 22
+      startBlock: 21
     mapping:
       kind: ethereum/events
       apiVersion: 0.0.9

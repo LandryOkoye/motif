@@ -78,18 +78,23 @@ prices-refresh:
     done
     echo "refreshed $(jq '.assets | length' {{deployment}}) feeds"
 
-# Pretend the keeper ran: sweep and checkpoint every motif.
+# Do what Chainlink Automation does: run MotifUpkeep's sweep and checkpoint jobs as the forwarder (wallet 9).
 keep:
     #!/usr/bin/env bash
     set -euo pipefail
     key="$(just _anvil-key 9)"
-    factory="$(jq -r '.contracts.MotifFactory' {{deployment}})"
-    n="$(cast call --rpc-url {{rpc}} "$factory" 'motifCount()(uint256)')"
-    for vault in $(cast call --rpc-url {{rpc}} "$factory" 'motifs(uint256,uint256)(address[])' 0 "$n" | tr -d '[],'); do
-        cast send --rpc-url {{rpc}} --private-key "$key" "$vault" 'sweep(uint256)' "$(cast max-uint)" > /dev/null
-        cast send --rpc-url {{rpc}} --private-key "$key" "$vault" 'checkpoint()' > /dev/null
+    upkeep="$(jq -r '.contracts.MotifUpkeep' {{deployment}})"
+    for job in 0 1; do
+        out="$(cast call --rpc-url {{rpc}} "$upkeep" 'checkUpkeep(bytes)(bool,bytes)' "$(cast abi-encode 'f(uint8,uint256,uint256)' "$job" 0 100)")"
+        needed="$(echo "$out" | sed -n 1p)"
+        data="$(echo "$out" | sed -n 2p)"
+        if [ "$needed" = "true" ]; then
+            cast send --rpc-url {{rpc}} --private-key "$key" "$upkeep" 'performUpkeep(bytes)' "$data" > /dev/null
+            echo "job $job: performed"
+        else
+            echo "job $job: nothing due"
+        fi
     done
-    echo "swept and checkpointed $n motifs"
 
 # ---------------------------------------------------------------- subgraph
 
@@ -99,6 +104,10 @@ subgraph-build:
 subgraph-deploy: subgraph-build
     cd subgraph && pnpm exec graph create --node http://localhost:8020/ motif
     cd subgraph && pnpm exec graph deploy --node http://localhost:8020/ --ipfs http://localhost:5001 --network anvil --version-label "v$(date +%s)" motif
+
+# After `just dev`: check the indexed subgraph against the chain (every entity filled, totals match).
+subgraph-check:
+    node subgraph/scripts/check-seed.mjs {{deployment}}
 
 # ---------------------------------------------------------------- CI
 

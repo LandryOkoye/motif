@@ -86,7 +86,7 @@ function status() external view returns (uint64 lastSweepAt, uint64 lastCheckpoi
 function params() external view returns (uint64 alpha, uint128 k, uint16 mintFeeBps, uint16 cashOutFeeBps, uint16 bufferTargetBps, uint128 initialNav);
 function deferred(address asset, address receiver) external view returns (uint256);
 
-// Automation (Chainlink forwarder only; anyone after keeperGracePeriod with no keeper success)
+// Automation (MotifUpkeep only; anyone after keeperGracePeriod with no keeper success)
 function sweep(uint256 maxUsdc) external;
 function checkpoint() external;
 function fillQueued(uint256 maxCount) external; // no-op until M3
@@ -152,7 +152,7 @@ function config(address asset) external view returns (AssetConfig memory); // ad
   "subgraphUrl": "http://localhost:8000/subgraphs/name/motif",
   "contracts": {
     "MotifFactory": "0x…", "AssetRegistry": "0x…", "NavOracle": "0x…", "FeeRouter": "0x…",
-    "USDC": "0x…", "IssuerAdapter": "0x…", "MockDex": "0x…",
+    "USDC": "0x…", "IssuerAdapter": "0x…", "MockDex": "0x…", "MotifUpkeep": "0x…",
     "MotifTokenImpl": "0x…", "BasketVaultImpl": "0x…"
   },
   "assets": {
@@ -180,9 +180,10 @@ The schema is `subgraph/schema.graphql`: `Motif`, `BasketComponent`, `Asset`, `T
   - **0** deployer and guardian
   - **1–5** test buyers
   - **6–8** creators of the three seed motifs
-  - **9** keeper
+  - **9** keeper: the forwarder `MotifUpkeep` accepts locally (Chainlink's forwarder on testnet and mainnet)
 - `just price NVDA 200` changes a mock stock price, and the floor moves on the next read.
-- `just keep` runs a sweep and checkpoint on every motif.
+- `just keep` does what Chainlink Automation does: it runs `MotifUpkeep`'s sweep and checkpoint jobs.
+- `just subgraph-check` checks the indexed subgraph against the chain.
 - `just prices-refresh` re-stamps all feeds.
 
 ### Demo data (`Seed.s.sol`)
@@ -203,5 +204,6 @@ Wallets 1–5 then buy into all three. The keeper sweeps and checkpoints each mo
 
 ## Done
 
+- **2026-12-02:** `MotifUpkeep` added (backend). It is the factory's keeper, so vaults take `sweep`/`checkpoint` from it. `deployments/<chainId>.json` gains `contracts.MotifUpkeep`, and `keeper` is now the address the upkeep accepts. `BasketVault.sweepNeeded()` became `sweepableUsdc()` (not used by the frontend), and `IMotifFactory` gains `isMotifVault(address)`. Non-breaking for the frontend.
 - **2026-12-02:** `BasketVault.executeSweepTrade` added (backend). Each sweep trade now runs in its own call, so one trade failing a post-trade check is rolled back alone (`SweepSkipped` reason 4) instead of reverting the whole sweep. The frontend never calls it. Non-breaking.
 - **2026-12-02:** Seam v0 drafted (backend). Waiting for frontend review before freezing at S0.
