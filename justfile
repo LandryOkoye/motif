@@ -32,6 +32,26 @@ probe:
     cd contracts && forge test --match-path 'test/fork/*' -vv
     contracts/script/probe/coinbase-probe.sh "${BASE_RPC_URL:-https://base-rpc.publicnode.com}"
 
+# ---------------------------------------------------------------- local stack
+
+# Start a clean Anvil, deploy, seed the 3 demo motifs and deploy the subgraph locally.
+dev: down up deploy seed
+    @echo ""
+    @echo "Motif local stack is up."
+    @echo "  RPC       {{rpc}} (chain 31337)"
+    @echo "  Addresses {{deployment}}"
+
+up:
+    docker compose up -d
+    @just _wait-rpc
+    @just _wait-graph
+
+down:
+    docker compose down -v --remove-orphans
+
+logs service="graph-node":
+    docker compose logs -f {{service}}
+
 deploy:
     cd contracts && forge script script/Deploy.s.sol --rpc-url {{rpc}} --broadcast --slow -q
     @echo "wrote {{deployment}}"
@@ -69,3 +89,21 @@ keep:
         cast send --rpc-url {{rpc}} --private-key "$key" "$vault" 'checkpoint()' > /dev/null
     done
     echo "swept and checkpointed $n motifs"
+
+# ---------------------------------------------------------------- internals
+
+_anvil-key index:
+    @cast wallet private-key "test test test test test test test test test test test junk" {{index}}
+
+_wait-rpc:
+    #!/usr/bin/env bash
+    for i in $(seq 1 60); do cast block-number --rpc-url {{rpc}} > /dev/null 2>&1 && exit 0; sleep 1; done
+    echo "anvil did not start" >&2; exit 1
+
+_wait-graph:
+    #!/usr/bin/env bash
+    for i in $(seq 1 120); do
+        curl -sf -X POST -H 'content-type: application/json' --data '{"jsonrpc":"2.0","id":1,"method":"subgraph_list","params":{}}' http://localhost:8020 > /dev/null 2>&1 && exit 0
+        sleep 1
+    done
+    echo "graph-node did not start" >&2; exit 1

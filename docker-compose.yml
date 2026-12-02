@@ -1,0 +1,55 @@
+# Local stack for `just dev`: Anvil plus a graph-node (with its IPFS and Postgres).
+# State is thrown away on `just down` (volumes are anonymous), so every `just dev` starts clean.
+name: motif
+
+services:
+  anvil:
+    image: ghcr.io/foundry-rs/foundry:v1.8.1
+    entrypoint: ["anvil"]
+    command: ["--host", "0.0.0.0", "--chain-id", "31337", "--block-time", "1"]
+    ports:
+      - "8545:8545"
+
+  ipfs:
+    image: ipfs/kubo:v0.43.1
+    ports:
+      - "5001:5001"
+
+  postgres:
+    image: postgres:16-alpine
+    command: ["postgres", "-cshared_preload_libraries=pg_stat_statements", "-cmax_connections=200"]
+    environment:
+      POSTGRES_USER: graph-node
+      POSTGRES_PASSWORD: let-me-in
+      POSTGRES_DB: graph-node
+      # graph-node requires the C locale
+      POSTGRES_INITDB_ARGS: "-E UTF8 --locale=C"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U graph-node"]
+      interval: 2s
+      retries: 30
+
+  graph-node:
+    image: graphprotocol/graph-node:v0.45.0
+    depends_on:
+      postgres:
+        condition: service_healthy
+      ipfs:
+        condition: service_started
+      anvil:
+        condition: service_started
+    ports:
+      - "8000:8000" # GraphQL HTTP
+      - "8020:8020" # admin JSON-RPC (graph create / deploy)
+      - "8030:8030" # indexing status
+    environment:
+      postgres_host: postgres
+      postgres_user: graph-node
+      postgres_pass: let-me-in
+      postgres_db: graph-node
+      ipfs: "ipfs:5001"
+      ethereum: "anvil:http://anvil:8545"
+      GRAPH_LOG: info
+      ETHEREUM_POLLING_INTERVAL: "500"
+      ETHEREUM_REORG_THRESHOLD: "1"
+      ETHEREUM_ANCESTOR_COUNT: "1"
