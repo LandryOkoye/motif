@@ -29,6 +29,12 @@ contract BasketVault is IBasketVault, Initializable, ReentrancyGuardTransient {
     uint256 internal constant BPS = 10_000;
     uint256 internal constant USDC_TO_WAD = 1e12; // USDC has 6 decimals
 
+    // SweepSkipped reasons
+    uint8 internal constant SKIP_NOT_ACTIVE = 1;
+    uint8 internal constant SKIP_STALE = 2;
+    uint8 internal constant SKIP_FLOAT_CAP = 3;
+    uint8 internal constant SKIP_TRADE_FAILED = 4;
+
     struct Params {
         uint64 alpha; // premium cap, WAD (1e18 = price ≤ 2× NAV)
         uint128 k; // curve half-saturation supply, 18 decimals
@@ -57,6 +63,8 @@ contract BasketVault is IBasketVault, Initializable, ReentrancyGuardTransient {
     error Slippage();
     error LengthMismatch();
     error NotGuardian();
+    error NotKeeper();
+    error SweepBandBreached();
 
     MotifToken internal _token;
     IERC20 public usdc;
@@ -70,6 +78,8 @@ contract BasketVault is IBasketVault, Initializable, ReentrancyGuardTransient {
     uint16[] internal _targetBps;
 
     bool public mintPaused;
+    uint64 public lastSweep;
+    uint64 public lastKeeperAction;
 
     constructor() {
         _disableInitializers();
@@ -86,6 +96,7 @@ contract BasketVault is IBasketVault, Initializable, ReentrancyGuardTransient {
         params = a.params;
         _components = a.components;
         _targetBps = a.targetBps;
+        lastKeeperAction = uint64(block.timestamp);
     }
 
     // ---------------------------------------------------------------- modifiers
@@ -93,6 +104,16 @@ contract BasketVault is IBasketVault, Initializable, ReentrancyGuardTransient {
     modifier onlyGuardian() {
         if (!factory.isGuardian(msg.sender)) revert NotGuardian();
         _;
+    }
+
+    /// Automation forwarder only, unless no keeper job has succeeded for `keeperGracePeriod`.
+    modifier onlyKeeper() {
+        if (
+            msg.sender != factory.keeperForwarder()
+                && block.timestamp < uint256(lastKeeperAction) + factory.keeperGracePeriod()
+        ) revert NotKeeper();
+        _;
+        lastKeeperAction = uint64(block.timestamp);
     }
 
     // ---------------------------------------------------------------- views
@@ -171,6 +192,32 @@ contract BasketVault is IBasketVault, Initializable, ReentrancyGuardTransient {
         emit Minted(msg.sender, receiver, usdcIn, fee, tokensOut, grossPrice, navAfter, supplyAfter);
     }
 
+    // ---------------------------------------------------------------- automation
+
+    /// @inheritdoc IBasketVault
+    /// @dev Spends buffer USDC above the target on components, filling the largest weight deficits first
+    /// (pro-rata to deficit). Each trade is bounded by the oracle band, the asset's per-sweep cap and its
+    /// float cap. When a check fails the USDC stays in the buffer, which is still part of NAV.
+    function sweep(uint256 maxUsdc) external nonReentrant onlyKeeper {
+        lastSweep = uint64(block.timestamp);
+        (uint256 spendable, uint256[] memory deficits, uint256 deficitSum) = _sweepPlan(maxUsdc);
+        if (spendable == 0 || deficitSum == 0) return;
+
+        uint256 n = _components.length;
+        for (uint256 i; i < n; ++i) {
+            if (deficits[i] == 0) continue;
+            uint256 alloc =
+                Math.min(Math.mulDiv(spendable, deficits[i], deficitSum), deficits[i] / USDC_TO_WAD);
+            if (alloc > 0) _buyComponent(_components[i], alloc);
+        }
+    }
+
+    /// @notice Whether `sweep` has buffer to spend now (used by MotifUpkeep.checkUpkeep).
+    function sweepNeeded() external view returns (bool) {
+        (uint256 spendable,, uint256 deficitSum) = _sweepPlan(type(uint256).max);
+        return spendable > 0 && deficitSum > 0;
+    }
+
     // ---------------------------------------------------------------- guardian
 
     /// @notice Pause or resume minting. There is deliberately no way to pause redemption.
@@ -208,5 +255,97 @@ contract BasketVault is IBasketVault, Initializable, ReentrancyGuardTransient {
         uint256 nav = _navFrom(value, Math.Rounding.Ceil);
         price = PremiumCurve.price(nav, supply, netWad, p.alpha, p.k);
         tokensOut = price == 0 ? 0 : Math.mulDiv(netWad, WAD, price);
+    }
+
+    function _sweepPlan(uint256 maxUsdc)
+        internal
+        view
+        returns (uint256 spendable, uint256[] memory deficits, uint256 deficitSum)
+    {
+        uint256 n = _components.length;
+        deficits = new uint256[](n);
+        uint256 buffer = _holdingOf(address(usdc));
+        if (buffer == 0) return (0, deficits, 0);
+
+        // Value each component; a stale price makes that component's deficit 0 (it is skipped).
+        uint256[] memory values = new uint256[](n);
+        uint256 total = buffer * USDC_TO_WAD;
+        for (uint256 i; i < n; ++i) {
+            address asset = _components[i];
+            uint256 amount = _holdingOf(asset);
+            if (amount == 0) continue;
+            (uint256 v,, bool f) = _adapter(asset).valueOf(asset, amount);
+            if (!f) return (0, deficits, 0); // can't size trades without fresh prices
+            values[i] = v;
+            total += v;
+        }
+
+        uint256 targetBuffer = Math.mulDiv(total, params.bufferTargetBps, BPS) / USDC_TO_WAD;
+        if (buffer <= targetBuffer) return (0, deficits, 0);
+        spendable = Math.min(buffer - targetBuffer, maxUsdc);
+
+        uint256 investable = total - targetBuffer * USDC_TO_WAD;
+        for (uint256 i; i < n; ++i) {
+            if (!registry.isActive(_components[i])) continue;
+            uint256 want = Math.mulDiv(investable, _targetBps[i], BPS);
+            if (want > values[i]) {
+                deficits[i] = want - values[i];
+                deficitSum += deficits[i];
+            }
+        }
+    }
+
+    function _buyComponent(address asset, uint256 alloc) internal {
+        IAssetRegistry.AssetConfig memory c = registry.config(asset);
+        if (c.status != IAssetRegistry.Status.Active) {
+            emit SweepSkipped(asset, alloc, SKIP_NOT_ACTIVE);
+            return;
+        }
+        if (c.perSweepCapUsdc > 0 && alloc > c.perSweepCapUsdc) alloc = c.perSweepCapUsdc;
+
+        IIssuerAdapter adapter = IIssuerAdapter(c.adapter);
+        (uint256 expected, bool fresh) = adapter.quoteBuy(asset, alloc);
+        if (!fresh || expected == 0) {
+            emit SweepSkipped(asset, alloc, SKIP_STALE);
+            return;
+        }
+
+        // Float cap: the vault may hold at most floatCapBps of the asset's total supply.
+        uint256 held = _holdingOf(asset);
+        uint256 cap = Math.mulDiv(IERC20(asset).totalSupply(), c.floatCapBps, BPS);
+        uint256 room = cap > held ? cap - held : 0;
+        if (expected > room) {
+            if (room == 0) {
+                emit SweepSkipped(asset, alloc, SKIP_FLOAT_CAP);
+                return;
+            }
+            alloc = Math.mulDiv(alloc, room, expected);
+            expected = room;
+            if (alloc == 0) {
+                emit SweepSkipped(asset, alloc, SKIP_FLOAT_CAP);
+                return;
+            }
+        }
+        uint256 minOut = Math.mulDiv(expected, BPS - c.bandBps, BPS, Math.Rounding.Ceil);
+
+        IERC20 u = usdc;
+        uint256 usdcBefore = u.balanceOf(address(this));
+        uint256 assetBefore = IERC20(asset).balanceOf(address(this));
+        u.forceApprove(address(adapter), alloc);
+        try adapter.buy(asset, alloc, minOut, address(this)) {}
+        catch {
+            u.forceApprove(address(adapter), 0);
+            emit SweepSkipped(asset, alloc, SKIP_TRADE_FAILED);
+            return;
+        }
+        u.forceApprove(address(adapter), 0);
+
+        // Don't trust the adapter's return values: check what actually moved.
+        uint256 spent = usdcBefore - u.balanceOf(address(this));
+        uint256 received = IERC20(asset).balanceOf(address(this)) - assetBefore;
+        if (spent > alloc || received < minOut || held + received > cap) revert SweepBandBreached();
+
+        (uint256 nav,,) = navPerToken();
+        emit Swept(asset, spent, received, nav);
     }
 }

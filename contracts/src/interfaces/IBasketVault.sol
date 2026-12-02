@@ -13,6 +13,8 @@ interface IBasketVault {
         uint256 navPerToken,
         uint256 supplyAfter
     );
+    event Swept(address indexed asset, uint256 usdcIn, uint256 amountOut, uint256 navPerToken);
+    event SweepSkipped(address indexed asset, uint256 usdcAmount, uint8 reason);
     event FeeAccrued(address indexed token, uint256 amount, uint8 kind);
     event Paused(bool mintPaused);
 
@@ -25,4 +27,6 @@ interface IBasketVault {
         returns (uint256 tokensOut, uint256 fee, uint256 pricePerToken);
     function mint(uint256 usdcIn, uint256 minTokensOut, address receiver) external returns (uint256 tokensOut);
     function navPerToken() external view returns (uint256 nav, uint64 asOf, bool fresh);
+
+    function sweep(uint256 maxUsdc) external;
 }

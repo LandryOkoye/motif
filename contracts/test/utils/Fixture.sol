@@ -139,4 +139,9 @@ abstract contract Fixture is Test {
         vm.prank(who);
         out = vault.mint(usdcIn, 0, who);
     }
+
+    function sweepAll() internal {
+        vm.prank(keeper);
+        vault.sweep(type(uint256).max);
+    }
 }
