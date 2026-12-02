@@ -35,10 +35,11 @@ probe:
 # ---------------------------------------------------------------- local stack
 
 # Start a clean Anvil, deploy, seed the 3 demo motifs and deploy the subgraph locally.
-dev: down up deploy seed
+dev: down up deploy seed subgraph-deploy
     @echo ""
     @echo "Motif local stack is up."
     @echo "  RPC       {{rpc}} (chain 31337)"
+    @echo "  Subgraph  http://localhost:8000/subgraphs/name/motif"
     @echo "  Addresses {{deployment}}"
 
 up:
@@ -89,6 +90,22 @@ keep:
         cast send --rpc-url {{rpc}} --private-key "$key" "$vault" 'checkpoint()' > /dev/null
     done
     echo "swept and checkpointed $n motifs"
+
+# ---------------------------------------------------------------- subgraph
+
+subgraph-build:
+    cd subgraph && node scripts/abis.mjs && node scripts/networks.mjs && pnpm exec graph codegen && pnpm exec graph build --network anvil
+
+subgraph-deploy: subgraph-build
+    cd subgraph && pnpm exec graph create --node http://localhost:8020/ motif
+    cd subgraph && pnpm exec graph deploy --node http://localhost:8020/ --ipfs http://localhost:5001 --network anvil --version-label "v$(date +%s)" motif
+
+# ---------------------------------------------------------------- CI
+
+# Fails if regenerating committed generated files produces a diff.
+gen-check: build
+    cd subgraph && node scripts/abis.mjs
+    git diff --exit-code -- subgraph/abis
 
 # ---------------------------------------------------------------- internals
 

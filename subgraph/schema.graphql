@@ -1,0 +1,176 @@
+# Motif subgraph: Seam v0 (draft). Owned by the backend; see docs/seams.md.
+# Conventions:
+# - Ids are lowercase hex bytes. Composite ids concatenate the bytes noted on each entity.
+# - USDC amounts are BigInt with 6 decimals. Motif token amounts, NAV and prices are BigInt with 18 decimals.
+# - Timestamps are BigInt seconds.
+
+"A motif: a coin backed by a basket of stocks. Id = vault address."
+type Motif @entity(immutable: false) {
+  id: Bytes!
+  index: BigInt!
+  vault: Bytes!
+  token: Bytes!
+  creator: Creator!
+  name: String!
+  symbol: String!
+  story: String!
+  theme: String!
+  "0 = Open"
+  motifClass: Int!
+  "0 = reinvest"
+  dividendMode: Int!
+  components: [BasketComponent!]! @derivedFrom(field: "motif")
+  totalSupply: BigInt!
+  "Latest NAV per token seen in an event (18 decimals)."
+  navPerToken: BigInt!
+  "Latest mint price per token, including the mint fee (18 decimals)."
+  lastPrice: BigInt!
+  mintPaused: Boolean!
+  holderCount: Int!
+  tradeCount: Int!
+  "Cumulative USDC paid into mints (6 decimals)."
+  volumeUsdc: BigInt!
+  lastSweepAt: BigInt
+  lastCheckpointAt: BigInt
+  createdAt: BigInt!
+  createdBlock: BigInt!
+  updatedAt: BigInt!
+  trades: [Trade!]! @derivedFrom(field: "motif")
+  navPoints: [NavPoint!]! @derivedFrom(field: "motif")
+  positions: [Position!]! @derivedFrom(field: "motif")
+  dailyStats: [DailyMotifStat!]! @derivedFrom(field: "motif")
+}
+
+"One stock in a motif's basket. Id = vault ++ asset."
+type BasketComponent @entity(immutable: false) {
+  id: Bytes!
+  motif: Motif!
+  asset: Asset!
+  "Index in vault.components() and vault.holdings()."
+  position: Int!
+  targetBps: Int!
+}
+
+"A stock the AssetRegistry lists. Id = token address."
+type Asset @entity(immutable: false) {
+  id: Bytes!
+  symbol: String!
+  name: String!
+  adapter: Bytes!
+  feed: Bytes!
+  "Unlisted | Active | Paused | WindDown"
+  status: String!
+  stalenessLimit: BigInt!
+  floatCapBps: Int!
+  bandBps: Int!
+  perSweepCapUsdc: BigInt!
+}
+
+enum TradeKind {
+  MINT
+  REDEEM
+}
+
+"A mint or an in-kind redemption. Id = tx hash ++ log index."
+type Trade @entity(immutable: true) {
+  id: Bytes!
+  motif: Motif!
+  kind: TradeKind!
+  account: Holder!
+  receiver: Bytes!
+  tokens: BigInt!
+  "Mint only: USDC paid, including the fee."
+  usdcIn: BigInt
+  "Mint only: the USDC fee."
+  fee: BigInt
+  "Mint only: gross price per token (18 decimals)."
+  pricePerToken: BigInt
+  "Redeem only: assets, net amounts and in-kind fees, ordered like vault.holdings()."
+  redeemAssets: [Bytes!]
+  redeemAmounts: [BigInt!]
+  redeemFees: [BigInt!]
+  "Mint only: NAV per token after the mint."
+  navPerToken: BigInt
+  supplyAfter: BigInt!
+  timestamp: BigInt!
+  blockNumber: BigInt!
+  txHash: Bytes!
+}
+
+enum NavSource {
+  MINT
+  SWEEP
+  CHECKPOINT
+}
+
+"A NAV observation for charts. Id = tx hash ++ log index."
+type NavPoint @entity(immutable: true) {
+  id: Bytes!
+  motif: Motif!
+  source: NavSource!
+  navPerToken: BigInt!
+  "Mint price at this point, if known (18 decimals)."
+  price: BigInt
+  supply: BigInt
+  "False when an oracle was stale at a checkpoint."
+  fresh: Boolean!
+  timestamp: BigInt!
+  blockNumber: BigInt!
+}
+
+"Any account that has held a motif token. Id = address."
+type Holder @entity(immutable: false) {
+  id: Bytes!
+  positions: [Position!]! @derivedFrom(field: "holder")
+  trades: [Trade!]! @derivedFrom(field: "account")
+}
+
+"A holder's balance in one motif. Id = vault ++ holder."
+type Position @entity(immutable: false) {
+  id: Bytes!
+  motif: Motif!
+  holder: Holder!
+  balance: BigInt!
+  "USDC paid into mints, including fees (6 decimals)."
+  usdcPaid: BigInt!
+  "Mint fees paid (6 decimals)."
+  feesPaid: BigInt!
+  tokensMinted: BigInt!
+  tokensRedeemed: BigInt!
+  updatedAt: BigInt!
+}
+
+"A motif creator and their fee earnings. Id = address."
+type Creator @entity(immutable: false) {
+  id: Bytes!
+  motifs: [Motif!]! @derivedFrom(field: "creator")
+  motifCount: Int!
+  earnings: [CreatorEarning!]! @derivedFrom(field: "creator")
+}
+
+"Fees accrued to a creator in one token at the FeeRouter. Id = creator ++ token."
+type CreatorEarning @entity(immutable: false) {
+  id: Bytes!
+  creator: Creator!
+  token: Bytes!
+  accrued: BigInt!
+  claimed: BigInt!
+}
+
+"Per-motif daily rollup for trending and the 24h change. Id = vault ++ day (int32, timestamp / 86400)."
+type DailyMotifStat @entity(immutable: false) {
+  id: Bytes!
+  motif: Motif!
+  day: Int!
+  date: BigInt!
+  mintCount: Int!
+  redeemCount: Int!
+  volumeUsdc: BigInt!
+  tokensMinted: BigInt!
+  tokensRedeemed: BigInt!
+  "Holder count at the latest event of the day."
+  holderCount: Int!
+  navOpen: BigInt!
+  navClose: BigInt!
+  priceClose: BigInt!
+}
