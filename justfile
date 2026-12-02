@@ -2,6 +2,9 @@
 
 set dotenv-load := true
 
+rpc := env_var_or_default("RPC_URL", "http://127.0.0.1:8545")
+deployment := "deployments/31337.json"
+
 default:
     @just --list
 
@@ -28,3 +31,7 @@ fmt-check:
 probe:
     cd contracts && forge test --match-path 'test/fork/*' -vv
     contracts/script/probe/coinbase-probe.sh "${BASE_RPC_URL:-https://base-rpc.publicnode.com}"
+
+deploy:
+    cd contracts && forge script script/Deploy.s.sol --rpc-url {{rpc}} --broadcast --slow -q
+    @echo "wrote {{deployment}}"
