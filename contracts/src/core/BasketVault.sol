@@ -122,6 +122,10 @@ contract BasketVault is IBasketVault, Initializable, ReentrancyGuardTransient {
         return address(_token);
     }
 
+    function components() external view returns (address[] memory) {
+        return _components;
+    }
+
     function navPerToken() public view returns (uint256 nav, uint64 asOf, bool fresh) {
         uint256 value;
         (value, asOf, fresh) = totalValue();
@@ -158,6 +162,27 @@ contract BasketVault is IBasketVault, Initializable, ReentrancyGuardTransient {
         pricePerToken = Math.mulDiv(price, BPS + params.mintFeeBps, BPS, Math.Rounding.Ceil);
     }
 
+    /// @notice Exact in-kind amounts `tokens` would receive now, net of the cash-out fee.
+    /// `fee` is the cash-out fee expressed in motif tokens (informational; it is taken in kind).
+    function previewRedeem(uint256 tokens)
+        external
+        view
+        returns (address[] memory assets, uint256[] memory amounts, uint256 fee)
+    {
+        uint256 supply = _token.totalSupply();
+        uint256 n = _components.length;
+        assets = new address[](n + 1);
+        amounts = new uint256[](n + 1);
+        for (uint256 i; i <= n; ++i) {
+            address asset = i < n ? _components[i] : address(usdc);
+            assets[i] = asset;
+            if (supply == 0 || tokens > supply) continue;
+            (uint256 net,) = _redeemSplit(_holdingOf(asset), tokens, supply);
+            amounts[i] = net;
+        }
+        fee = Math.mulDiv(tokens, params.cashOutFeeBps, BPS, Math.Rounding.Ceil);
+    }
+
     // ---------------------------------------------------------------- mint
 
     /// @inheritdoc IBasketVault
@@ -190,6 +215,41 @@ contract BasketVault is IBasketVault, Initializable, ReentrancyGuardTransient {
         uint256 navAfter = Math.mulDiv(value + (usdcIn - fee) * USDC_TO_WAD, WAD, supplyAfter);
         uint256 grossPrice = Math.mulDiv(price, BPS + params.mintFeeBps, BPS, Math.Rounding.Ceil);
         emit Minted(msg.sender, receiver, usdcIn, fee, tokensOut, grossPrice, navAfter, supplyAfter);
+    }
+
+    // ---------------------------------------------------------------- redeem (the floor)
+
+    /// @inheritdoc IBasketVault
+    /// @dev `minAmounts` is ordered like `previewRedeem()`: components, then USDC.
+    /// Never reads an oracle, never checks a pause flag.
+    function redeemInKind(uint256 tokens, uint256[] calldata minAmounts, address receiver)
+        external
+        nonReentrant
+    {
+        if (tokens == 0) revert ZeroAmount();
+        if (receiver == address(0)) revert ZeroAddress();
+        uint256 n = _components.length;
+        if (minAmounts.length != n + 1) revert LengthMismatch();
+
+        uint256 supply = _token.totalSupply();
+        address[] memory assets = new address[](n + 1);
+        uint256[] memory amounts = new uint256[](n + 1);
+        uint256[] memory fees = new uint256[](n + 1);
+        for (uint256 i; i <= n; ++i) {
+            address asset = i < n ? _components[i] : address(usdc);
+            assets[i] = asset;
+            (amounts[i], fees[i]) = _redeemSplit(_holdingOf(asset), tokens, supply);
+            if (amounts[i] < minAmounts[i]) revert Slippage();
+        }
+
+        // Effects before interactions: the burn reverts if the caller holds fewer than `tokens`.
+        _token.burn(msg.sender, tokens);
+
+        for (uint256 i; i <= n; ++i) {
+            if (amounts[i] > 0) _deliver(assets[i], receiver, amounts[i]);
+            if (fees[i] > 0) _payFeeInKind(assets[i], fees[i], IFeeRouter.FeeKind.CashOut);
+        }
+        emit Redeemed(msg.sender, receiver, tokens, assets, amounts, fees, supply - tokens);
     }
 
     // ---------------------------------------------------------------- automation
@@ -255,6 +315,29 @@ contract BasketVault is IBasketVault, Initializable, ReentrancyGuardTransient {
         uint256 nav = _navFrom(value, Math.Rounding.Ceil);
         price = PremiumCurve.price(nav, supply, netWad, p.alpha, p.k);
         tokensOut = price == 0 ? 0 : Math.mulDiv(netWad, WAD, price);
+    }
+
+    /// Pro-rata share of `holding` for `tokens` out of `supply`, rounded down, then the fee rounded up.
+    function _redeemSplit(uint256 holding, uint256 tokens, uint256 supply)
+        internal
+        view
+        returns (uint256 net, uint256 fee)
+    {
+        uint256 gross = Math.mulDiv(holding, tokens, supply);
+        fee = Math.mulDiv(gross, params.cashOutFeeBps, BPS, Math.Rounding.Ceil);
+        net = gross - fee;
+    }
+
+    function _deliver(address asset, address to, uint256 amount) internal {
+        IERC20(asset).safeTransfer(to, amount);
+    }
+
+    /// Sends a fee to the FeeRouter. If the asset can't move (issuer halt), the fee stays in the vault,
+    /// which only benefits remaining holders.
+    function _payFeeInKind(address asset, uint256 amount, IFeeRouter.FeeKind kind) internal {
+        if (!IERC20(asset).trySafeTransfer(address(feeRouter), amount)) return;
+        feeRouter.accrue(asset, creator, amount, kind);
+        emit FeeAccrued(asset, amount, uint8(kind));
     }
 
     function _sweepPlan(uint256 maxUsdc)

@@ -68,3 +68,65 @@ contract BasketVaultMintTest is Fixture {
         vault.setMintPaused(true);
     }
 }
+
+contract BasketVaultRedeemTest is Fixture {
+    function setUp() public override {
+        super.setUp();
+        mintAs(alice, 10_100e6);
+        mintAs(bob, 5_000e6);
+        sweepAll();
+    }
+
+    function test_redeem_succeedsWhenOracleStale() public {
+        vm.warp(block.timestamp + 30 days);
+        (,, bool fresh) = vault.navPerToken();
+        assertFalse(fresh);
+        redeemAs(alice, token.balanceOf(alice));
+        assertEq(token.balanceOf(alice), 0);
+    }
+
+    function test_redeem_succeedsWhenMintPaused() public {
+        vm.prank(admin);
+        vault.setMintPaused(true);
+        redeemAs(alice, 1e18);
+    }
+
+    function test_redeem_succeedsWhenKeeperAbsentAndFeedsZero() public {
+        for (uint256 i; i < feeds.length; ++i) {
+            feeds[i].setPrice(0);
+        }
+        redeemAs(bob, token.balanceOf(bob));
+        assertEq(token.balanceOf(bob), 0);
+    }
+
+    function test_redeem_feeGoesToRouterInKind() public {
+        uint256 before = stocks[0].balanceOf(address(router));
+        redeemAs(alice, 1_000e18);
+        uint256 fee = stocks[0].balanceOf(address(router)) - before;
+        assertGt(fee, 0);
+        assertEq(router.claimable(treasury, address(stocks[0])), fee);
+    }
+
+    function test_redeem_doesNotLowerNav() public {
+        (uint256 before,,) = vault.navPerToken();
+        redeemAs(alice, token.balanceOf(alice) / 2);
+        (uint256 afterNav,,) = vault.navPerToken();
+        assertGe(afterNav, before);
+    }
+
+    function test_redeem_revertsBelowMinAmounts() public {
+        (, uint256[] memory amounts,) = vault.previewRedeem(1e18);
+        amounts[0] += 1;
+        vm.prank(alice);
+        vm.expectRevert(BasketVault.Slippage.selector);
+        vault.redeemInKind(1e18, amounts, alice);
+    }
+
+    function test_redeem_revertsWhenTokensExceedBalance() public {
+        uint256 bal = token.balanceOf(alice);
+        uint256[] memory mins = new uint256[](4);
+        vm.prank(alice);
+        vm.expectRevert();
+        vault.redeemInKind(bal + 1, mins, alice);
+    }
+}

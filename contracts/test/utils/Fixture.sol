@@ -140,6 +140,12 @@ abstract contract Fixture is Test {
         out = vault.mint(usdcIn, 0, who);
     }
 
+    function redeemAs(address who, uint256 tokens) internal {
+        uint256[] memory mins = new uint256[](vault.components().length + 1);
+        vm.prank(who);
+        vault.redeemInKind(tokens, mins, who);
+    }
+
     function sweepAll() internal {
         vm.prank(keeper);
         vault.sweep(type(uint256).max);
