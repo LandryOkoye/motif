@@ -35,3 +35,37 @@ probe:
 deploy:
     cd contracts && forge script script/Deploy.s.sol --rpc-url {{rpc}} --broadcast --slow -q
     @echo "wrote {{deployment}}"
+
+seed:
+    cd contracts && forge script script/Seed.s.sol --rpc-url {{rpc}} --broadcast --slow -q
+    @echo "seeded \$ONCHAIN, \$ROBOTAXI, \$AISUPER"
+
+# Set a mock stock price, e.g. `just price COIN 312.50`. The floor moves on the next read.
+price symbol usd:
+    @cast send --rpc-url {{rpc}} --private-key "$(just _anvil-key 0)" \
+        "$(jq -r '.assets.{{symbol}}.feed' {{deployment}})" "setPrice(int256)" "$(cast parse-units {{usd}} 8)" > /dev/null
+    @echo "{{symbol}} = \${{usd}}"
+
+# Re-stamp every mock feed at its current price (keeps a long-running Anvil fresh).
+prices-refresh:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    key="$(just _anvil-key 0)"
+    for feed in $(jq -r '.assets[].feed' {{deployment}}); do
+        answer="$(cast call --rpc-url {{rpc}} "$feed" 'answer()(int256)' | awk '{print $1}')"
+        cast send --rpc-url {{rpc}} --private-key "$key" "$feed" 'setPrice(int256)' "$answer" > /dev/null
+    done
+    echo "refreshed $(jq '.assets | length' {{deployment}}) feeds"
+
+# Pretend the keeper ran: sweep and checkpoint every motif.
+keep:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    key="$(just _anvil-key 9)"
+    factory="$(jq -r '.contracts.MotifFactory' {{deployment}})"
+    n="$(cast call --rpc-url {{rpc}} "$factory" 'motifCount()(uint256)')"
+    for vault in $(cast call --rpc-url {{rpc}} "$factory" 'motifs(uint256,uint256)(address[])' 0 "$n" | tr -d '[],'); do
+        cast send --rpc-url {{rpc}} --private-key "$key" "$vault" 'sweep(uint256)' "$(cast max-uint)" > /dev/null
+        cast send --rpc-url {{rpc}} --private-key "$key" "$vault" 'checkpoint()' > /dev/null
+    done
+    echo "swept and checkpointed $n motifs"
