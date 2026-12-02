@@ -1,0 +1,25 @@
+# Foundry
+contracts/out/
+contracts/cache/
+contracts/broadcast/*/31337/
+contracts/broadcast/**/31337/
+contracts/broadcast/**/dry-run/
+
+# Subgraph
+subgraph/generated/
+subgraph/build/
+subgraph/networks.json
+
+# JS
+node_modules/
+dist/
+
+# Env and local state
+.env
+.env.*
+!.env.example
+*.log
+.DS_Store
+
+# Claude Code local settings
+.claude/settings.local.json
