@@ -3,7 +3,26 @@ pragma solidity ^0.8.24;
 
 /// @notice Seam v0 vault ABI. See docs/seams.md.
 interface IBasketVault {
+    event Minted(
+        address indexed payer,
+        address indexed receiver,
+        uint256 usdcIn,
+        uint256 fee,
+        uint256 tokensOut,
+        uint256 pricePerToken,
+        uint256 navPerToken,
+        uint256 supplyAfter
+    );
+    event FeeAccrued(address indexed token, uint256 amount, uint8 kind);
+    event Paused(bool mintPaused);
+
+    function token() external view returns (address);
     function creator() external view returns (address);
 
+    function previewMint(uint256 usdcIn)
+        external
+        view
+        returns (uint256 tokensOut, uint256 fee, uint256 pricePerToken);
+    function mint(uint256 usdcIn, uint256 minTokensOut, address receiver) external returns (uint256 tokensOut);
     function navPerToken() external view returns (uint256 nav, uint64 asOf, bool fresh);
 }

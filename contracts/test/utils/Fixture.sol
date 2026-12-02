@@ -125,4 +125,18 @@ abstract contract Fixture is Test {
         stocks.push(s);
         feeds.push(f);
     }
+
+    // ---------------------------------------------------------------- helpers
+
+    function fund(address who, uint256 amount) internal {
+        usdc.mint(who, amount);
+        vm.prank(who);
+        usdc.approve(address(vault), type(uint256).max);
+    }
+
+    function mintAs(address who, uint256 usdcIn) internal returns (uint256 out) {
+        fund(who, usdcIn);
+        vm.prank(who);
+        out = vault.mint(usdcIn, 0, who);
+    }
 }
