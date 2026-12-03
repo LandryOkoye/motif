@@ -83,18 +83,15 @@ keep net="anvil":
     #!/usr/bin/env bash
     set -euo pipefail
     eval "$(just _net {{net}} 9)"
-    upkeep="$(jq -r '.contracts.MotifUpkeep' "$dep")"
-    for job in 0 1; do
-        out="$(cast call --rpc-url "$rpc" "$upkeep" 'checkUpkeep(bytes)(bool,bytes)' "$(just upkeep-checkdata "$job")")"
-        needed="$(echo "$out" | sed -n 1p)"
-        data="$(echo "$out" | sed -n 2p)"
-        if [ "$needed" = "true" ]; then
-            cast send --rpc-url "$rpc" --private-key "$key" "$upkeep" 'performUpkeep(bytes)' "$data" > /dev/null
-            echo "job $job: performed"
-        else
-            echo "job $job: nothing due"
-        fi
-    done
+    RPC_URL="$rpc" KEEPER_KEY="$key" UPKEEP_ADDRESS="$(jq -r '.contracts.MotifUpkeep' "$dep")" automation/keeper/keep.sh
+
+# Run the keeper bot every 5 minutes (Ctrl-C to stop): the same loop the Render worker runs (render.yaml).
+keep-loop net="base-sepolia":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    eval "$(just _net {{net}} 9)"
+    RPC_URL="$rpc" KEEPER_KEY="$key" UPKEEP_ADDRESS="$(jq -r '.contracts.MotifUpkeep' "$dep")" KEEP_INTERVAL=300 \
+        automation/keeper/keep.sh
 
 # ---------------------------------------------------------------- base sepolia (chain 84532)
 

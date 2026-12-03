@@ -1,20 +1,25 @@
-# Render Blueprint: the motif-keep keeper worker (automation/cre/keep-loop.sh) for Base Sepolia.
-# Render asks for the secrets (sync: false) when the Blueprint is first applied; they never live in the repo.
+# Render Blueprint: the Motif keeper worker for Base Sepolia (automation/keeper/keep.sh). It runs MotifUpkeep's
+# sweep and checkpoint jobs every 5 minutes from a plain wallet; no Chainlink account is needed.
+# Render asks for the secret (sync: false) when the Blueprint is first applied; it never lives in the repo.
 # Runbook: docs/deploy-base-sepolia.md, section 2.
+#
+# Once the CRE workflow is deployed to Chainlink's network, delete this worker: CRE runs the same jobs.
 services:
   - type: worker
-    name: motif-keep
+    name: motif-keeper
     runtime: docker
     plan: starter
-    dockerfilePath: ./automation/cre/Dockerfile
-    dockerContext: ./automation/cre
+    dockerfilePath: ./automation/keeper/Dockerfile
+    dockerContext: ./automation/keeper
     autoDeploy: false
     envVars:
-      # The keeper wallet: the deployer, or any wallet allowed with `just upkeep-forwarder`. It pays gas.
-      - key: CRE_ETH_PRIVATE_KEY
+      # A keeper wallet allowed on the upkeep with `just upkeep-forwarder <address>`. It pays gas.
+      - key: KEEPER_KEY
         sync: false
-      # app.chain.link > Account Settings > API keys. Replaces `cre login` on a server.
-      - key: CRE_API_KEY
-        sync: false
+      - key: RPC_URL
+        value: https://base-sepolia-rpc.publicnode.com
+      # deployments/84532.json .contracts.MotifUpkeep. Update it if the upkeep is ever replaced.
+      - key: UPKEEP_ADDRESS
+        value: "0xCAB91c3D7A89F25B161eDcc8AC4539a4DB0B8c5f"
       - key: KEEP_INTERVAL
         value: "300"

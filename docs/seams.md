@@ -182,7 +182,7 @@ The schema is `subgraph/schema.graphql`: `Motif`, `BasketComponent`, `Asset`, `T
   - **6–8** creators of the three seed motifs
   - **9** keeper: the forwarder `MotifUpkeep` accepts locally (Chainlink's forwarder on testnet and mainnet)
 - `just price NVDA 200` changes a mock stock price, and the floor moves on the next read.
-- `just keep` does what Chainlink Automation does: it runs `MotifUpkeep`'s sweep and checkpoint jobs.
+- `just keep` runs `MotifUpkeep`'s sweep and checkpoint jobs once, as the keeper bot (`automation/keeper`) does every 5 minutes.
 - `just subgraph-check` checks the indexed subgraph against the chain.
 - `just prices-refresh` re-stamps all feeds.
 
@@ -204,11 +204,12 @@ Wallets 1–5 then buy into all three. The keeper sweeps and checkpoints each mo
 
 ## Done
 
-- **2026-12-03:** Keeper runs from a Render worker until CRE Deploy Access is granted (backend). This is the
-  project's only server, and it's temporary: it runs the `motif-keep` workflow on a timer (`cre workflow
-  simulate --broadcast`), and the reports land on-chain through Chainlink's simulation forwarder. Once the
-  workflow is deployed to the CRE network the worker is shut down. If it stops, nothing breaks: after 6 hours
-  without a keeper run anyone may call `sweep` and `checkpoint`. Nothing changes for the frontend.
+- **2026-12-04:** Keeper runs from a Render worker until CRE Deploy Access is granted (backend). This is the
+  project's only server, and it's temporary: a keeper bot (`automation/keeper/keep.sh`) calls
+  `MotifUpkeep.checkUpkeep` every 5 minutes and sends `performUpkeep` from an allowed wallet when a job is due.
+  The CRE workflow stays in the repo for when the workflow can be deployed; then the worker is shut down. If it
+  stops, nothing breaks: after 6 hours without a keeper run anyone may call `sweep` and `checkpoint`. Nothing
+  changes for the frontend.
 - **2026-12-03:** Keeper automation moved from Chainlink Automation (retired) to Chainlink CRE (backend). `MotifUpkeep` gains `onReport(bytes,bytes)` and `setWorkflowOwner(address)`; the workflow lives in `automation/cre/motif-keep`. Live deployments get a new `contracts.MotifUpkeep` address through `just upkeep-replace-sepolia`. The frontend doesn't call the upkeep, so nothing changes for it.
 - **2026-12-02:** Base Sepolia deploy path added (backend). `just deploy-sepolia` writes `deployments/84532.json` in the same shape as `31337.json`, with `subgraphUrl` set to the Studio query URL. Runbook: `docs/deploy-base-sepolia.md`. Non-breaking.
 - **2026-12-03:** Base Sepolia is live (backend). `deployments/84532.json` holds the addresses and the Studio query URL; the frontend can point at chain 84532 now. No motifs exist there yet.
