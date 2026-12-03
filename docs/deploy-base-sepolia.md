@@ -12,7 +12,7 @@ mock USDC or set a mock price), so testnet prices are demo values, not market da
 | ~0.05 Base Sepolia ETH for that wallet | portal.cdp.coinbase.com/products/faucet (Base Sepolia) | |
 | ~10 testnet LINK for that wallet | faucets.chain.link (Base Sepolia) | |
 | A subgraph named `motif` and its deploy key | thegraph.com/studio | `GRAPH_DEPLOY_KEY=` |
-| An RPC URL (the public one works) | `https://sepolia.base.org` | `BASE_SEPOLIA_RPC_URL=` |
+| An RPC URL. Avoid `sepolia.base.org`: it is load-balanced and reports stale nonces mid-deploy. | `https://base-sepolia-rpc.publicnode.com` | `BASE_SEPOLIA_RPC_URL=` |
 
 ## 1. Deploy the contracts
 

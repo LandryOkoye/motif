@@ -205,6 +205,7 @@ Wallets 1–5 then buy into all three. The keeper sweeps and checkpoints each mo
 ## Done
 
 - **2026-12-02:** Base Sepolia deploy path added (backend). `just deploy-sepolia` writes `deployments/84532.json` in the same shape as `31337.json`, with `subgraphUrl` set to the Studio query URL. Runbook: `docs/deploy-base-sepolia.md`. Non-breaking.
+- **2026-12-03:** Base Sepolia is live (backend). `deployments/84532.json` holds the addresses and the Studio query URL; the frontend can point at chain 84532 now. No motifs exist there yet.
 - **2026-12-02:** `MotifUpkeep` added (backend). It is the factory's keeper, so vaults take `sweep`/`checkpoint` from it. `deployments/<chainId>.json` gains `contracts.MotifUpkeep`, and `keeper` is now the address the upkeep accepts. `BasketVault.sweepNeeded()` became `sweepableUsdc()` (not used by the frontend), and `IMotifFactory` gains `isMotifVault(address)`. Non-breaking for the frontend.
 - **2026-12-02:** `BasketVault.executeSweepTrade` added (backend). Each sweep trade now runs in its own call, so one trade failing a post-trade check is rolled back alone (`SweepSkipped` reason 4) instead of reverting the whole sweep. The frontend never calls it. Non-breaking.
 - **2026-12-02:** Seam v0 drafted (backend). Waiting for frontend review before freezing at S0.

@@ -1,0 +1,101 @@
+{
+  "assets": {
+    "AAPL": {
+      "feed": "0xd835d4dE4eB306aA7AB1267A0Fb9C4B13A47a9C8",
+      "name": "Apple",
+      "sector": "Technology",
+      "token": "0x2fd79a80E704535EA9B34601E1788E7732B4bAb2"
+    },
+    "AMZN": {
+      "feed": "0x7cC0576913bC5471A721189FD81f0FEa4a1eF09e",
+      "name": "Amazon",
+      "sector": "Consumer",
+      "token": "0x6aF5a038509F4FCa114cc7445a1509258467EEcB"
+    },
+    "COIN": {
+      "feed": "0x83192715EF3Ad8b8B6C4059E5EF6B084a83228B5",
+      "name": "Coinbase Global",
+      "sector": "Crypto",
+      "token": "0x8B7952055E6c8e11E7dcdDD3086AB52791EA26C8"
+    },
+    "CRCL": {
+      "feed": "0x9B5Bc6632EA76752b115B947E5a05Db104FF8dC6",
+      "name": "Circle Internet Group",
+      "sector": "Crypto",
+      "token": "0xFFaE1100B00916dfaE76Da12A16807b4e580F28C"
+    },
+    "GOOGL": {
+      "feed": "0xC6ec22BEE3d14b9f6Fc219bC7e2b597367Cc0A89",
+      "name": "Alphabet Class A",
+      "sector": "Technology",
+      "token": "0x25598950053e46Fb8ce30E169FA5375A6d1e7592"
+    },
+    "INTC": {
+      "feed": "0x79C74a001868404f7BEAA563E841b0b214C2E913",
+      "name": "Intel",
+      "sector": "Semiconductors",
+      "token": "0x328293C93001Aba3fa4c69ba11d18944A24A1f92"
+    },
+    "META": {
+      "feed": "0x11D92530D4F60129d6228EB08c57aF5fceC8185e",
+      "name": "Meta Platforms",
+      "sector": "Technology",
+      "token": "0x197195A220B9740239B0Eb6e4B5aF165B548B5Bb"
+    },
+    "MSFT": {
+      "feed": "0xc1736d4e9603D9F8C3Df3a9b1618E6d1004D87D1",
+      "name": "Microsoft",
+      "sector": "Technology",
+      "token": "0x44e6dF7829BE32216Cee62e25d95Ff64f8F933d3"
+    },
+    "MSTR": {
+      "feed": "0x802689b2c583FBB3AD52aCD99E588Da4dd980bbA",
+      "name": "Strategy",
+      "sector": "Crypto",
+      "token": "0x5834BE37A99499e0F78326a74aEDA8E2C863389F"
+    },
+    "NVDA": {
+      "feed": "0x2643E65bA24F82B34B76e589cEBD11aDfd85Ee38",
+      "name": "NVIDIA",
+      "sector": "Semiconductors",
+      "token": "0x40DAcdD1E19adDF364616A170F6490Da765c7F82"
+    },
+    "SNDK": {
+      "feed": "0x82dc8d0600e838813fa8d5ac98eEd84C6EC44fF2",
+      "name": "Sandisk",
+      "sector": "Semiconductors",
+      "token": "0x9c9D4790944142A2C4F016Bd4aa3678C19C5A9Eb"
+    },
+    "SPCX": {
+      "feed": "0x4f512c8596321F2E2a2529156896E67722F63ae3",
+      "name": "SPCX",
+      "sector": "Unknown",
+      "token": "0xc568c21aC4CBE3C9141F928fdF01F0A9F151Ac32"
+    },
+    "TSLA": {
+      "feed": "0x6A5Ba12D0e2516E0C79b8BF2b593390ac954B879",
+      "name": "Tesla",
+      "sector": "Automotive",
+      "token": "0x1B04259182f2c26858eCB1F6f7B83c58Dbb79F5A"
+    }
+  },
+  "chainId": 84532,
+  "contracts": {
+    "AssetRegistry": "0x38CC812D9f36ad66c8D28FE001CC216F0B1d0320",
+    "BasketVaultImpl": "0xD31b53F5276a1334A64Eb38E39225D023090d1B0",
+    "FeeRouter": "0x4467f3e28671C96A44d943CF125869C5576c68B7",
+    "IssuerAdapter": "0x64D121e462C2B366905f3d6a574cfF23246dED5C",
+    "MockDex": "0xe40155979BdbFc1Fa01276ecCB5bA124B0d5A859",
+    "MotifFactory": "0x7BCCaB7ae136EdE4a82337d559035e11D96d32ed",
+    "MotifTokenImpl": "0x1ed971411d21479fA0D0feD8942cd8b6737cb64d",
+    "MotifUpkeep": "0x41E113a003A43B876DF5B6bdA42B06BBD3F87Dad",
+    "NavOracle": "0xfE9270b2Bd527C3AD1B9AfF14b07138719294EB3",
+    "USDC": "0x084910551F90c731C96EaAC45e8d6e5b4527ba4d"
+  },
+  "deployer": "0x8D1A65cb5bd475b337cc6DE6A727346c8399511e",
+  "keeper": "0x8D1A65cb5bd475b337cc6DE6A727346c8399511e",
+  "mockIssuer": true,
+  "startBlock": 66792549,
+  "subgraphUrl": "https://api.studio.thegraph.com/query/1765137/motif/version/latest",
+  "treasury": "0x8D1A65cb5bd475b337cc6DE6A727346c8399511e"
+}
