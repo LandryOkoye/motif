@@ -1,0 +1,7 @@
+{
+  "chainSelectorName": "ethereum-testnet-sepolia-base-1",
+  "upkeepAddress": "0x0000000000000000000000000000000000000000",
+  "schedule": "0 */5 * * * *",
+  "maxMotifs": 100,
+  "writeGasLimit": "3000000"
+}

@@ -1,0 +1,8 @@
+# CRE workflow settings for motif-keep.
+staging-settings:
+  user-workflow:
+    workflow-name: "motif-keep"
+  workflow-artifacts:
+    workflow-path: "./main.ts"
+    config-path: "./config.base-sepolia.json"
+    secrets-path: ""
