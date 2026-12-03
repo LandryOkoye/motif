@@ -4,6 +4,8 @@ contracts/cache/
 contracts/broadcast/*/31337/
 contracts/broadcast/**/31337/
 contracts/broadcast/**/dry-run/
+# Testnet runs are recorded in deployments/84532.json; the raw broadcast logs stay local.
+contracts/broadcast/**/84532/
 
 # Subgraph
 subgraph/generated/

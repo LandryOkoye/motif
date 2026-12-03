@@ -18,11 +18,13 @@ import {IAssetRegistry} from "../src/interfaces/IAssetRegistry.sol";
 import {IFeeRouter} from "../src/interfaces/IFeeRouter.sol";
 
 /// @notice Deploys the protocol against mock Coinbase B20 stocks and writes deployments/<chainId>.json.
+/// Runs on Anvil (31337) and Base Sepolia (84532). Coinbase has no tokenized stocks on Base Sepolia, so the
+/// stocks, feeds, USDC and DEX are the same open mocks as locally.
 ///
 /// Env (all optional on Anvil):
-///   DEPLOYER_KEY   private key; defaults to Anvil account 0
-///   KEEPER         address allowed to call MotifUpkeep.performUpkeep (the Chainlink forwarder once the
-///                  upkeeps are registered); defaults to Anvil account 9
+///   DEPLOYER_KEY   private key; defaults to Anvil account 0. Required on any other chain.
+///   KEEPER         address allowed to call MotifUpkeep.performUpkeep until the Chainlink forwarders are
+///                  added; defaults to Anvil account 9, or to the deployer on other chains
 ///   TREASURY       protocol fee recipient; defaults to the deployer
 ///   SUBGRAPH_URL   written into the deployment file
 contract Deploy is Script {
@@ -47,9 +49,13 @@ contract Deploy is Script {
     string internal assetsJson;
 
     function run() external {
-        uint256 deployerKey = vm.envOr("DEPLOYER_KEY", vm.deriveKey(ANVIL_MNEMONIC, 0));
+        bool local = block.chainid == 31337;
+        require(local || block.chainid == 84532, "Deploy: Anvil or Base Sepolia only");
+        // Off Anvil the well-known test mnemonic would hand the admin roles to anyone, so a key is required.
+        uint256 deployerKey =
+            local ? vm.envOr("DEPLOYER_KEY", vm.deriveKey(ANVIL_MNEMONIC, 0)) : vm.envUint("DEPLOYER_KEY");
         address deployer = vm.addr(deployerKey);
-        address keeper = vm.envOr("KEEPER", vm.addr(vm.deriveKey(ANVIL_MNEMONIC, 9)));
+        address keeper = vm.envOr("KEEPER", local ? vm.addr(vm.deriveKey(ANVIL_MNEMONIC, 9)) : deployer);
         address treasury = vm.envOr("TREASURY", deployer);
         uint256 startBlock = block.number;
 
