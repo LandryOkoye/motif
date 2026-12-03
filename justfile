@@ -106,11 +106,11 @@ deploy-sepolia:
     cd contracts && forge script script/Deploy.s.sol --rpc-url "$BASE_SEPOLIA_RPC_URL" --broadcast --slow -q
     echo "wrote deployments/84532.json"
 
-# Hex checkData for a Chainlink custom-logic upkeep: job 0 = sweep, 1 = checkpoint (first 100 motifs).
+# Hex checkData for MotifUpkeep.checkUpkeep: job 0 = sweep, 1 = checkpoint (first 100 motifs).
 upkeep-checkdata job:
     @cast abi-encode 'f(uint8,uint256,uint256)' {{job}} 0 100
 
-# After registering an upkeep, allow its forwarder (shown on the upkeep's page) to call MotifUpkeep.
+# Allow a forwarder to run MotifUpkeep jobs (e.g. the CRE forwarder for the deployed workflow).
 upkeep-forwarder forwarder net="base-sepolia":
     #!/usr/bin/env bash
     set -euo pipefail
@@ -131,6 +131,14 @@ subgraph-deploy-sepolia slug="motif":
         --deploy-key "$GRAPH_DEPLOY_KEY" --version-label "v$(date +%s)"
     git checkout -- subgraph.yaml # `graph build --network` rewrites the committed (Anvil) manifest
 
+# Swap the live MotifUpkeep for one built from the current source (vaults untouched; the factory re-points).
+upkeep-replace-sepolia:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    : "${DEPLOYER_KEY:?set DEPLOYER_KEY in .env}" "${BASE_SEPOLIA_RPC_URL:?set BASE_SEPOLIA_RPC_URL in .env}"
+    cd contracts && forge script script/ReplaceUpkeep.s.sol --rpc-url "$BASE_SEPOLIA_RPC_URL" --broadcast --slow -q
+    echo "MotifUpkeep = $(jq -r .contracts.MotifUpkeep ../deployments/84532.json)"
+
 # Record the Studio query URL (shown on the subgraph's Studio page) in deployments/84532.json.
 subgraph-url-sepolia url:
     #!/usr/bin/env bash
@@ -138,6 +146,35 @@ subgraph-url-sepolia url:
     f=deployments/84532.json
     jq --arg u '{{url}}' '.subgraphUrl = $u' "$f" > "$f.tmp" && mv "$f.tmp" "$f"
     echo "subgraphUrl = {{url}}"
+
+# ---------------------------------------------------------------- chainlink cre (automation/cre)
+
+# Point the motif-keep workflow at the deployed MotifUpkeep and install its dependencies.
+cre-setup:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    f=automation/cre/motif-keep/config.base-sepolia.json
+    jq --arg a "$(jq -r .contracts.MotifUpkeep deployments/84532.json)" '.upkeepAddress = $a' "$f" > "$f.tmp" && mv "$f.tmp" "$f"
+    cd automation/cre/motif-keep && bun install --silent
+    echo "upkeepAddress = $(jq -r .upkeepAddress ../../../$f)"
+
+# Offline tests for the workflow (mocked chain).
+cre-test:
+    cd automation/cre/motif-keep && bun test && bun run typecheck
+
+# Run one workflow round locally against Base Sepolia; add --broadcast to send the reports on-chain.
+cre-simulate *flags:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    : "${DEPLOYER_KEY:?set DEPLOYER_KEY in .env}"
+    cd automation/cre && CRE_ETH_PRIVATE_KEY="$DEPLOYER_KEY" cre workflow simulate motif-keep --target staging-settings {{flags}}
+
+# Deploy the workflow to the CRE network (needs `cre login`).
+cre-deploy:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    : "${DEPLOYER_KEY:?set DEPLOYER_KEY in .env}"
+    cd automation/cre && CRE_ETH_PRIVATE_KEY="$DEPLOYER_KEY" cre workflow deploy motif-keep --target staging-settings
 
 # ---------------------------------------------------------------- subgraph
 

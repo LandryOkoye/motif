@@ -204,6 +204,7 @@ Wallets 1–5 then buy into all three. The keeper sweeps and checkpoints each mo
 
 ## Done
 
+- **2026-12-03:** Keeper automation moved from Chainlink Automation (retired) to Chainlink CRE (backend). `MotifUpkeep` gains `onReport(bytes,bytes)` and `setWorkflowOwner(address)`; the workflow lives in `automation/cre/motif-keep`. Live deployments get a new `contracts.MotifUpkeep` address through `just upkeep-replace-sepolia`. The frontend doesn't call the upkeep, so nothing changes for it.
 - **2026-12-02:** Base Sepolia deploy path added (backend). `just deploy-sepolia` writes `deployments/84532.json` in the same shape as `31337.json`, with `subgraphUrl` set to the Studio query URL. Runbook: `docs/deploy-base-sepolia.md`. Non-breaking.
 - **2026-12-03:** Base Sepolia is live (backend). `deployments/84532.json` holds the addresses and the Studio query URL; the frontend can point at chain 84532 now. No motifs exist there yet.
 - **2026-12-02:** `MotifUpkeep` added (backend). It is the factory's keeper, so vaults take `sweep`/`checkpoint` from it. `deployments/<chainId>.json` gains `contracts.MotifUpkeep`, and `keeper` is now the address the upkeep accepts. `BasketVault.sweepNeeded()` became `sweepableUsdc()` (not used by the frontend), and `IMotifFactory` gains `isMotifVault(address)`. Non-breaking for the frontend.

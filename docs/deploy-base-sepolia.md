@@ -10,7 +10,7 @@ mock USDC or set a mock price), so testnet prices are demo values, not market da
 |---|---|---|
 | A **fresh** test wallet. Never one that holds real funds. | `cast wallet new` | `DEPLOYER_KEY=` |
 | ~0.05 Base Sepolia ETH for that wallet | portal.cdp.coinbase.com/products/faucet (Base Sepolia) | |
-| ~10 testnet LINK for that wallet | faucets.chain.link (Base Sepolia) | |
+| A cre.chain.link account | cre.chain.link | |
 | A subgraph named `motif` and its deploy key | thegraph.com/studio | `GRAPH_DEPLOY_KEY=` |
 | An RPC URL. Avoid `sepolia.base.org`: it is load-balanced and reports stale nonces mid-deploy. | `https://base-sepolia-rpc.publicnode.com` | `BASE_SEPOLIA_RPC_URL=` |
 
@@ -28,25 +28,54 @@ just keep base-sepolia            # sweep and checkpoint, as Automation would
 just prices-refresh base-sepolia  # re-stamp the mock feeds; they go stale after 1 day
 ```
 
-## 2. Register the Chainlink upkeeps
+## 2. Automate the keeper jobs with Chainlink CRE
 
-Register two upkeeps at automation.chain.link, connected with the deployer wallet on Base Sepolia:
+Chainlink Automation stopped taking new upkeeps in 2026. Its replacement, the Chainlink Runtime Environment
+(CRE), runs our workflow `automation/cre/motif-keep`. Every 5 minutes it reads `MotifUpkeep.checkUpkeep` for
+both jobs, and when one is due it delivers the performData as a signed report to `MotifUpkeep.onReport`
+through Chainlink's forwarder.
 
-1. Choose **Custom logic** as the trigger.
-2. For **Target contract**, use `contracts.MotifUpkeep` from `deployments/84532.json`.
-3. Set **Gas limit** to `5000000`.
-4. Set **Starting balance** to 5 LINK.
-5. For **checkData**, use `just upkeep-checkdata 0` for the sweep upkeep and `just upkeep-checkdata 1` for
-   the checkpoint upkeep.
+One-time setup:
 
-After each upkeep is registered, copy the **Forwarder address** from its page and allow it:
+1. Install the CLI with `curl -sSL https://app.chain.link/install.sh | bash`. To check the installer first,
+   follow `install/README.md` in github.com/smartcontractkit/cre-cli. Then run `cre login` with your
+   cre.chain.link account.
+2. Install bun (bun.sh). CRE compiles TypeScript workflows with it.
+3. Point the workflow at the upkeep: `just cre-setup`.
+
+Try it locally:
 
 ```
-just upkeep-forwarder 0x<forwarder>
+just cre-test                  # offline tests, mocked chain
+just cre-simulate              # one round against Base Sepolia, read-only
+just cre-simulate --broadcast  # same, and send the reports through Chainlink's simulation forwarder
 ```
 
-Chainlink then runs the jobs. The vaults never depend on it: if no keeper job succeeds for 6 hours, anyone
-may call `sweep` and `checkpoint`.
+Deploy it:
+
+```
+just cre-deploy
+```
+
+The forwarder that delivers reports from a deployed workflow differs from the simulation forwarder. Find it
+with `cre workflow supported-chains` or in the CRE docs, then allow it:
+
+```
+just upkeep-forwarder 0x<cre forwarder>
+```
+
+Finally, lock `onReport` to your workflow, because the simulation forwarder relays reports from anyone. The
+owner is the address `cre whoami` shows as the workflow owner:
+
+```
+cast send --rpc-url "$BASE_SEPOLIA_RPC_URL" --private-key "$DEPLOYER_KEY" \
+  "$(jq -r .contracts.MotifUpkeep deployments/84532.json)" 'setWorkflowOwner(address)' 0x<workflow owner>
+```
+
+A deployment made before CRE support can be upgraded in place with `just upkeep-replace-sepolia`. It deploys
+a new upkeep, re-points the factory and updates `deployments/84532.json`; vaults and balances are untouched.
+The vaults never depend on CRE: `just keep base-sepolia` runs the same jobs by hand, and if no keeper job
+succeeds for 6 hours, anyone may call `sweep` and `checkpoint`.
 
 ## 3. Deploy the subgraph
 
