@@ -7,6 +7,7 @@ import {MotifFactory} from "../src/core/MotifFactory.sol";
 import {BasketVault} from "../src/core/BasketVault.sol";
 import {FeeRouter} from "../src/core/FeeRouter.sol";
 import {MotifUpkeep} from "../src/automation/MotifUpkeep.sol";
+import {UpkeepSetup} from "./UpkeepSetup.sol";
 import {AssetRegistry} from "../src/registry/AssetRegistry.sol";
 import {NavOracle} from "../src/oracle/NavOracle.sol";
 import {MockIssuerAdapter} from "../src/adapters/MockIssuerAdapter.sol";
@@ -27,7 +28,7 @@ import {IFeeRouter} from "../src/interfaces/IFeeRouter.sol";
 ///                  added; defaults to Anvil account 9, or to the deployer on other chains
 ///   TREASURY       protocol fee recipient; defaults to the deployer
 ///   SUBGRAPH_URL   written into the deployment file
-contract Deploy is Script {
+contract Deploy is Script, UpkeepSetup {
     string internal constant ANVIL_MNEMONIC = "test test test test test test test test test test test junk";
 
     struct Ticker {
@@ -84,10 +85,7 @@ contract Deploy is Script {
             6 hours
         );
         router.registerFactory(address(factory));
-        // Vaults take keeper jobs from the upkeep; the upkeep takes them from its forwarder(s).
-        upkeep = new MotifUpkeep(deployer, factory, 1 hours, 10, 100e6);
-        upkeep.setForwarder(keeper, true);
-        factory.setKeeper(address(upkeep), 6 hours);
+        upkeep = _setUpUpkeep(factory, deployer, keeper);
 
         Ticker[] memory tickers = _tickers();
         string[] memory blocked = new string[](tickers.length);

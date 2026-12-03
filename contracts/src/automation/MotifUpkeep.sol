@@ -2,20 +2,26 @@
 pragma solidity ^0.8.24;
 
 import {AccessControl} from "@openzeppelin/contracts/access/AccessControl.sol";
+import {IERC165} from "@openzeppelin/contracts/utils/introspection/IERC165.sol";
 
 import {IAutomationCompatible} from "../interfaces/IAutomationCompatible.sol";
+import {IReceiver} from "../interfaces/IReceiver.sol";
 import {IMotifFactory} from "../interfaces/IMotifFactory.sol";
 import {BasketVault} from "../core/BasketVault.sol";
 
-/// @notice The single Chainlink Automation entry point. It is the factory's registered keeper, so vaults
-/// accept `sweep` and `checkpoint` from it (and from anyone once no keeper job has succeeded for the grace
-/// period: the protocol never depends on Automation staying up).
+/// @notice The single keeper entry point. It is the factory's registered keeper, so vaults accept `sweep` and
+/// `checkpoint` from it (and from anyone once no keeper job has succeeded for the grace period: the protocol
+/// never depends on its automation staying up).
 ///
-/// Register one custom-logic upkeep per job and slice of the motif list. `checkData` is
+/// Driven by a Chainlink CRE workflow (automation/cre): on a cron schedule the workflow reads `checkUpkeep` and,
+/// when work is due, delivers the performData as a report through the CRE forwarder to `onReport`. An allowed
+/// forwarder may also call `performUpkeep` directly (the deployer, by hand, via `just keep`).
+///
+/// `checkData` is
 /// `abi.encode(uint8 job, uint256 offset, uint256 limit)`: job 0 sweeps vaults with buffer to spend, job 1
 /// checkpoints vaults whose last checkpoint is at least `checkpointInterval` old. A sweep is due only once
 /// the vault can spend at least `minSweepUsdc`, so rounding dust never keeps an upkeep firing.
-contract MotifUpkeep is IAutomationCompatible, AccessControl {
+contract MotifUpkeep is IAutomationCompatible, IReceiver, AccessControl {
     bytes32 public constant PARAM_ROLE = keccak256("PARAM_ROLE");
 
     uint8 public constant JOB_SWEEP = 0;
@@ -24,15 +30,20 @@ contract MotifUpkeep is IAutomationCompatible, AccessControl {
     error NotForwarder();
     error UnknownJob(uint8 job);
     error ZeroBatch();
+    error WrongWorkflowOwner(address owner);
 
     event ForwarderSet(address indexed forwarder, bool allowed);
+    event WorkflowOwnerSet(address indexed owner);
     event SettingsSet(uint64 checkpointInterval, uint16 maxBatch, uint256 minSweepUsdc);
     /// One vault's job ran (`ok`) or reverted (the rest of the batch still runs).
     event JobPerformed(uint8 indexed job, address indexed vault, bool ok);
 
     IMotifFactory public immutable factory;
-    /// Chainlink assigns each registered upkeep its own forwarder address.
+    /// Callers allowed to run jobs: CRE forwarders (through `onReport`) and keeper accounts (`performUpkeep`).
     mapping(address => bool) public isForwarder;
+    /// If set, `onReport` only accepts reports from workflows owned by this address. A testnet mock forwarder
+    /// relays reports from anyone, so set this as soon as the workflow is deployed.
+    address public workflowOwner;
     uint64 public checkpointInterval;
     /// Most vaults one performUpkeep handles, to stay inside the upkeep's gas limit.
     uint16 public maxBatch;
@@ -78,6 +89,30 @@ contract MotifUpkeep is IAutomationCompatible, AccessControl {
     /// since state may have moved since the simulation; one vault reverting doesn't stop the others.
     function performUpkeep(bytes calldata performData) external {
         if (!isForwarder[msg.sender]) revert NotForwarder();
+        _perform(performData);
+    }
+
+    /// @notice CRE delivery: `report` is `checkUpkeep`'s performData, signed by the workflow's DON.
+    function onReport(bytes calldata metadata, bytes calldata report) external {
+        if (!isForwarder[msg.sender]) revert NotForwarder();
+        if (workflowOwner != address(0)) {
+            // metadata = workflowId (32) ++ workflowName (10) ++ workflowOwner (20) ++ ...
+            address owner = address(bytes20(metadata[42:62]));
+            if (owner != workflowOwner) revert WrongWorkflowOwner(owner);
+        }
+        _perform(report);
+    }
+
+    function supportsInterface(bytes4 interfaceId)
+        public
+        view
+        override(AccessControl, IERC165)
+        returns (bool)
+    {
+        return interfaceId == type(IReceiver).interfaceId || super.supportsInterface(interfaceId);
+    }
+
+    function _perform(bytes calldata performData) internal {
         (uint8 job, address[] memory vaults) = abi.decode(performData, (uint8, address[]));
         if (job > JOB_CHECKPOINT) revert UnknownJob(job);
         uint256 n = vaults.length < maxBatch ? vaults.length : maxBatch;
@@ -103,6 +138,11 @@ contract MotifUpkeep is IAutomationCompatible, AccessControl {
     function setForwarder(address forwarder, bool allowed) external onlyRole(PARAM_ROLE) {
         isForwarder[forwarder] = allowed;
         emit ForwarderSet(forwarder, allowed);
+    }
+
+    function setWorkflowOwner(address owner) external onlyRole(PARAM_ROLE) {
+        workflowOwner = owner;
+        emit WorkflowOwnerSet(owner);
     }
 
     function setSettings(uint64 checkpointInterval_, uint16 maxBatch_, uint256 minSweepUsdc_)

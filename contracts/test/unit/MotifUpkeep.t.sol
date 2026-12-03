@@ -4,6 +4,7 @@ pragma solidity ^0.8.24;
 import {Fixture} from "../utils/Fixture.sol";
 import {MotifUpkeep} from "../../src/automation/MotifUpkeep.sol";
 import {BasketVault} from "../../src/core/BasketVault.sol";
+import {IReceiver} from "../../src/interfaces/IReceiver.sol";
 
 contract MotifUpkeepTest is Fixture {
     MotifUpkeep internal upkeep;
@@ -144,6 +145,50 @@ contract MotifUpkeepTest is Fixture {
         vm.prank(alice);
         vm.expectRevert();
         upkeep.setForwarder(alice, true);
+    }
+
+    // ---------------------------------------------------------------- CRE delivery
+
+    function _metadata(address owner) internal pure returns (bytes memory) {
+        return abi.encodePacked(bytes32(uint256(1)), bytes10("motif-keep"), owner, bytes2(0));
+    }
+
+    function test_onReport_runsTheJobFromTheForwarder() public {
+        mintAs(alice, 10_000e6);
+        (, bytes memory data) = _check(0);
+        vm.prank(forwarder);
+        upkeep.onReport(_metadata(alice), data);
+        assertGt(stocks[0].balanceOf(address(vault)), 0);
+    }
+
+    function test_onReport_onlyAllowedForwarders() public {
+        mintAs(alice, 10_000e6);
+        (, bytes memory data) = _check(0);
+        vm.prank(alice);
+        vm.expectRevert(MotifUpkeep.NotForwarder.selector);
+        upkeep.onReport(_metadata(alice), data);
+    }
+
+    /// Once the workflow owner is set, reports from any other workflow are rejected.
+    function test_onReport_checksTheWorkflowOwner() public {
+        address owner = makeAddr("workflow-owner");
+        vm.prank(admin);
+        upkeep.setWorkflowOwner(owner);
+        mintAs(alice, 10_000e6);
+        (, bytes memory data) = _check(0);
+
+        vm.prank(forwarder);
+        vm.expectRevert(abi.encodeWithSelector(MotifUpkeep.WrongWorkflowOwner.selector, alice));
+        upkeep.onReport(_metadata(alice), data);
+
+        vm.prank(forwarder);
+        upkeep.onReport(_metadata(owner), data);
+        assertGt(stocks[0].balanceOf(address(vault)), 0);
+    }
+
+    function test_supportsReceiverInterface() public view {
+        assertTrue(upkeep.supportsInterface(type(IReceiver).interfaceId));
+        assertTrue(upkeep.supportsInterface(0x01ffc9a7), "ERC165");
     }
 
     function _launch(string memory symbol) internal {
