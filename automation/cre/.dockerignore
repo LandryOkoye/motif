@@ -1,0 +1,3 @@
+**/node_modules
+**/.cre_build_tmp.js
+**/.env

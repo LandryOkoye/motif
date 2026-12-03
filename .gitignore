@@ -7,6 +7,9 @@ contracts/broadcast/**/dry-run/
 # Testnet runs are recorded in deployments/84532.json; the raw broadcast logs stay local.
 contracts/broadcast/**/84532/
 
+# CRE: the CLI's build output
+automation/cre/**/.cre_build_tmp.js
+
 # Subgraph
 subgraph/generated/
 subgraph/build/

@@ -51,13 +51,46 @@ just cre-simulate              # one round against Base Sepolia, read-only
 just cre-simulate --broadcast  # same, and send the reports through Chainlink's simulation forwarder
 ```
 
-Deploy it:
+### Keep it running
+
+Deploying a workflow to the CRE network needs **Deploy Access** on the CRE account, which Chainlink grants on
+request and which takes a while. Until then, run the workflow on a timer yourself. Each round is a
+`simulate --broadcast`, so the reports are real Base Sepolia transactions delivered through Chainlink's
+simulation forwarder (already allowed on `MotifUpkeep`). The keeper wallet pays their gas.
+
+```
+just cre-run   # every 5 minutes, until Ctrl-C
+```
+
+To keep it running without your machine, deploy the same loop as a Render background worker. Render's free
+plan has no background workers; the Starter plan is enough.
+
+1. Create a **separate keeper wallet** for the server (`cast wallet new`), fund it with ~0.02 Base Sepolia ETH,
+   and allow it on the upkeep: `just upkeep-forwarder 0x<keeper address>`. Keep the deployer key off servers.
+2. Create a CRE API key: app.chain.link > Account Settings > API keys. The server can't run `cre login`.
+3. In Render: **New > Blueprint**, pick this repo. It reads `render.yaml` and asks for `CRE_ETH_PRIVATE_KEY`
+   (the keeper wallet's key) and `CRE_API_KEY`.
+4. The worker's logs show one line per job and round, such as `sweep: nothing due` or
+   `checkpoint: performed in 0x…`.
+
+The image (`automation/cre/Dockerfile`) pins the CRE CLI and checks its sha256. To try it locally:
+
+```
+docker build -t motif-keep automation/cre
+docker run --rm -e CRE_ETH_PRIVATE_KEY -e CRE_API_KEY motif-keep
+```
+
+Watch the keeper wallet's balance on a block explorer; rounds with nothing due cost nothing.
+
+### Deploy it to the CRE network
+
+Once Deploy Access is granted:
 
 ```
 just cre-deploy
 ```
 
-The forwarder that delivers reports from a deployed workflow differs from the simulation forwarder. Find it
+Then stop the Render worker (or `just cre-run`), so jobs don't run twice. The forwarder that delivers reports from a deployed workflow differs from the simulation forwarder. Find it
 with `cre workflow supported-chains` or in the CRE docs, then allow it:
 
 ```

@@ -1,0 +1,20 @@
+# Render Blueprint: the motif-keep keeper worker (automation/cre/keep-loop.sh) for Base Sepolia.
+# Render asks for the secrets (sync: false) when the Blueprint is first applied; they never live in the repo.
+# Runbook: docs/deploy-base-sepolia.md, section 2.
+services:
+  - type: worker
+    name: motif-keep
+    runtime: docker
+    plan: starter
+    dockerfilePath: ./automation/cre/Dockerfile
+    dockerContext: ./automation/cre
+    autoDeploy: false
+    envVars:
+      # The keeper wallet: the deployer, or any wallet allowed with `just upkeep-forwarder`. It pays gas.
+      - key: CRE_ETH_PRIVATE_KEY
+        sync: false
+      # app.chain.link > Account Settings > API keys. Replaces `cre login` on a server.
+      - key: CRE_API_KEY
+        sync: false
+      - key: KEEP_INTERVAL
+        value: "300"

@@ -167,9 +167,19 @@ cre-simulate *flags:
     #!/usr/bin/env bash
     set -euo pipefail
     : "${DEPLOYER_KEY:?set DEPLOYER_KEY in .env}"
-    cd automation/cre && CRE_ETH_PRIVATE_KEY="$DEPLOYER_KEY" cre workflow simulate motif-keep --target staging-settings {{flags}}
+    export PATH="$HOME/.cre/bin:$PATH"
+    cd automation/cre && CRE_ETH_PRIVATE_KEY="$DEPLOYER_KEY" cre workflow simulate motif-keep --target staging-settings --non-interactive --trigger-index 0 {{flags}}
 
-# Deploy the workflow to the CRE network (needs `cre login`).
+# The same loop runs as the Render worker (render.yaml) until the workflow is deployed to the CRE network.
+# Run the workflow every 5 minutes with --broadcast, as the deployed workflow would (Ctrl-C to stop).
+cre-run:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    export PATH="$HOME/.cre/bin:$PATH"
+    : "${DEPLOYER_KEY:?set DEPLOYER_KEY in .env}"
+    CRE_ETH_PRIVATE_KEY="$DEPLOYER_KEY" automation/cre/keep-loop.sh
+
+# Deploy the workflow to the CRE network (needs `cre login` and Deploy Access on the CRE account).
 cre-deploy:
     #!/usr/bin/env bash
     set -euo pipefail

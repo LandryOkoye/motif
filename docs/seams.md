@@ -204,6 +204,11 @@ Wallets 1–5 then buy into all three. The keeper sweeps and checkpoints each mo
 
 ## Done
 
+- **2026-12-03:** Keeper runs from a Render worker until CRE Deploy Access is granted (backend). This is the
+  project's only server, and it's temporary: it runs the `motif-keep` workflow on a timer (`cre workflow
+  simulate --broadcast`), and the reports land on-chain through Chainlink's simulation forwarder. Once the
+  workflow is deployed to the CRE network the worker is shut down. If it stops, nothing breaks: after 6 hours
+  without a keeper run anyone may call `sweep` and `checkpoint`. Nothing changes for the frontend.
 - **2026-12-03:** Keeper automation moved from Chainlink Automation (retired) to Chainlink CRE (backend). `MotifUpkeep` gains `onReport(bytes,bytes)` and `setWorkflowOwner(address)`; the workflow lives in `automation/cre/motif-keep`. Live deployments get a new `contracts.MotifUpkeep` address through `just upkeep-replace-sepolia`. The frontend doesn't call the upkeep, so nothing changes for it.
 - **2026-12-02:** Base Sepolia deploy path added (backend). `just deploy-sepolia` writes `deployments/84532.json` in the same shape as `31337.json`, with `subgraphUrl` set to the Studio query URL. Runbook: `docs/deploy-base-sepolia.md`. Non-breaking.
 - **2026-12-03:** Base Sepolia is live (backend). `deployments/84532.json` holds the addresses and the Studio query URL; the frontend can point at chain 84532 now. No motifs exist there yet.
