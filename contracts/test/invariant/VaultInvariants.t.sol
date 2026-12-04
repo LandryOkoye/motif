@@ -60,9 +60,9 @@ contract VaultInvariantsTest is Fixture {
             }
             assertLe(claims, holdings[i], "claims exceed holding");
             assertLe(
-                vault.totalDeferred(assets[i]),
+                vault.totalDeferred(assets[i]) + vault.holdingFeeOwed(assets[i]),
                 IERC20(assets[i]).balanceOf(address(vault)),
-                "deferred unbacked"
+                "deferred or booked fee unbacked"
             );
         }
     }
@@ -78,6 +78,7 @@ contract VaultInvariantsTest is Fixture {
             );
         }
         assertFalse(handler.sweepWrongWay(), "a sweep took stocks out or USDC in");
+        assertFalse(handler.holdingFeeWrong(), "a holding fee payout broke the rate or missed the router");
     }
 
     /// 6. A sweep never trades outside the oracle band, above the per-sweep cap or above the float cap.

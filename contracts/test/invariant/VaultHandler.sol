@@ -45,6 +45,12 @@ contract VaultHandler is Test {
     bool public sweepWrongWay;
     /// Invariant 6: a sweep trade broke the oracle band, the per-sweep cap or the float cap.
     bool public sweepOutOfBounds;
+    /// Invariant 5: a holding-fee payout differed from the annual rate × time elapsed, or didn't reach the router.
+    bool public holdingFeeWrong;
+    /// Total holding fee paid per asset (checked against the FeeRouter's accounting).
+    mapping(address => uint256) public holdingFeePaid;
+    uint16 public immutable holdingFeeBps;
+    uint64 internal _lastAccrual;
 
     mapping(bytes32 => uint256) public calls;
 
@@ -63,8 +69,10 @@ contract VaultHandler is Test {
         usdc = MockUSDC(address(vault_.usdc()));
         admin = admin_;
         keeper = keeper_;
-        (,,, uint16 fee,,) = vault_.params();
+        (,,, uint16 fee,,, uint16 holdFee) = vault_.params();
         cashOutFeeBps = fee;
+        holdingFeeBps = holdFee;
+        _lastAccrual = vault_.lastFeeAccrual();
         _feeds = feeds_;
         _actors = actors_;
         (_assets,,) = vault_.holdings();
@@ -89,6 +97,7 @@ contract VaultHandler is Test {
 
     function mint(uint256 actorSeed, uint256 usdcIn) external {
         calls["mint"]++;
+        _payHoldingFee();
         address who = _actor(actorSeed);
         usdcIn = bound(usdcIn, 1, 2_000_000e6);
         usdc.mint(who, usdcIn);
@@ -110,6 +119,7 @@ contract VaultHandler is Test {
 
     function redeem(uint256 actorSeed, uint256 fractionBps) external {
         calls["redeem"]++;
+        _payHoldingFee();
         address who = _actor(actorSeed);
         uint256 balance = token.balanceOf(who);
         if (balance == 0) return;
@@ -146,6 +156,7 @@ contract VaultHandler is Test {
 
     function sweep(uint256 maxUsdc) external {
         calls["sweep"]++;
+        _payHoldingFee();
         uint256 n = _assets.length;
         uint256[] memory before = new uint256[](n);
         uint256[] memory supplyBefore = new uint256[](n);
@@ -164,6 +175,12 @@ contract VaultHandler is Test {
             // A sweep converts USDC into stocks through the adapter; take what it actually did.
             expectedBalance[_assets[i]] = expectedBalance[_assets[i]] + nowBal - before[i];
         }
+    }
+
+    /// Anyone may pay out the holding fee.
+    function accrueHoldingFee() external {
+        calls["accrueHoldingFee"]++;
+        _payHoldingFee();
     }
 
     // ---------------------------------------------------------------- environment
@@ -232,6 +249,36 @@ contract VaultHandler is Test {
 
     // ---------------------------------------------------------------- internals
 
+    /// Pays the holding fee and checks it: each holding shrinks by exactly floor(held × rate × elapsed / year),
+    /// recomputed here independently, and the FeeRouter receives that amount. Run before every vault action,
+    /// so the action itself starts with nothing pending and its own checks see only its own effects.
+    function _payHoldingFee() internal {
+        uint256 n = _assets.length;
+        address router = address(vault.feeRouter());
+        uint256 elapsed = block.timestamp - _lastAccrual;
+        uint256[] memory due = new uint256[](n);
+        uint256[] memory before = new uint256[](n);
+        uint256[] memory routerBefore = new uint256[](n);
+        for (uint256 i; i < n; ++i) {
+            before[i] = IERC20(_assets[i]).balanceOf(address(vault));
+            routerBefore[i] = IERC20(_assets[i]).balanceOf(router);
+            // Every action is preceded by this payout, so nothing is booked yet: the fee is all still accruing.
+            if (vault.holdingFeeOwed(_assets[i]) != 0) holdingFeeWrong = true;
+            uint256 held = before[i] - vault.totalDeferred(_assets[i]);
+            due[i] = held * holdingFeeBps * elapsed / (10_000 * 365 days);
+        }
+        vault.accrueHoldingFee();
+        _lastAccrual = uint64(block.timestamp);
+        for (uint256 i; i < n; ++i) {
+            uint256 paid = before[i] - IERC20(_assets[i]).balanceOf(address(vault));
+            // The vault computes the rate in WAD first, so it may round down by a unit more than this.
+            if (paid > due[i] || paid + 1 < due[i]) holdingFeeWrong = true;
+            if (IERC20(_assets[i]).balanceOf(router) - routerBefore[i] != paid) holdingFeeWrong = true;
+            expectedBalance[_assets[i]] -= paid;
+            holdingFeePaid[_assets[i]] += paid;
+        }
+    }
+
     /// Invariant 6, per Swept event: the stocks received are within the band of the oracle quote for the USDC
     /// spent, the USDC spent is within the per-sweep cap, and the holding stays within the float cap measured
     /// against the asset's supply before the sweep.
@@ -263,7 +310,7 @@ contract VaultHandler is Test {
 
     /// Mint fee for `usdcIn`, recomputed independently: charged on top of the net amount, rounded up.
     function _mintFee(uint256 usdcIn) internal view returns (uint256) {
-        (,, uint16 mintFeeBps,,,) = vault.params();
+        (,, uint16 mintFeeBps,,,,) = vault.params();
         uint256 d = 10_000 + uint256(mintFeeBps);
         return (usdcIn * mintFeeBps + d - 1) / d;
     }

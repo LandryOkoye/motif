@@ -344,9 +344,11 @@ contract BasketVaultKeeperTest is Fixture {
     function test_sweep_skipsWhenOracleStale() public {
         mintAs(bob, 1_000e6);
         vm.warp(block.timestamp + STALENESS + 1);
-        uint256 before = usdc.balanceOf(address(vault));
+        // The buffer holders own (net of the holding fee due so far) is untouched: nothing was bought.
+        (,, uint256 before,) = vault.status();
         sweepAll();
-        assertEq(usdc.balanceOf(address(vault)), before);
+        (,, uint256 afterSweep,) = vault.status();
+        assertEq(afterSweep, before);
     }
 
     function test_checkpoint_emitsNav() public {

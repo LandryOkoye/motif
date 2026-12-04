@@ -57,8 +57,10 @@ deploy:
     cd contracts && forge script script/Deploy.s.sol --rpc-url {{rpc}} --broadcast --slow -q
     @echo "wrote {{deployment}}"
 
+# Scripts estimate gas with every transaction in one block, where the holding fee was just booked; on chain time
+# passes between blocks and each transaction books it again, so the seed sends with 2x the estimate.
 seed:
-    cd contracts && forge script script/Seed.s.sol --rpc-url {{rpc}} --broadcast --slow -q
+    cd contracts && forge script script/Seed.s.sol --rpc-url {{rpc}} --broadcast --slow -q --gas-estimate-multiplier 200
     @echo "seeded \$ONCHAIN, \$ROBOTAXI, \$AISUPER"
 
 # Set a mock stock price, e.g. `just price COIN 312.50`. The floor moves on the next read.

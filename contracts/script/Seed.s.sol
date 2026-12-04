@@ -152,6 +152,10 @@ contract Seed is Script {
         address me = vm.addr(_key(who));
         uint256 tokens = MotifToken(vault.token()).balanceOf(me) / divisor;
         (, uint256[] memory amounts,) = vault.previewRedeem(tokens);
+        // The holding fee keeps streaming until the transaction lands, so leave 1% room.
+        for (uint256 i; i < amounts.length; ++i) {
+            amounts[i] = amounts[i] * 99 / 100;
+        }
         vm.broadcast(_key(who));
         vault.redeemInKind(tokens, amounts, me);
     }

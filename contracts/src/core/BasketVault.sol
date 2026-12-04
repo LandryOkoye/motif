@@ -22,12 +22,18 @@ import {PremiumCurve} from "./PremiumCurve.sol";
 ///
 /// Assets leave the vault only through: redeemInKind, claimDeferred (assets already owed to a
 /// redeemer), sweep (USDC → stocks via the adapter), and fees sent to the FeeRouter.
+///
+/// Holding fee: an annual rate (`params.holdingFeeBps`) that streams out of every holding, in kind, so it
+/// needs no oracle. Mint and redeem book it in `holdingFeeOwed` (storage only, to keep user gas low); sweep,
+/// checkpoint and `accrueHoldingFee` pay the booked fee to the FeeRouter. Booked and still-accruing fees are
+/// excluded from every view, so quotes match what a transaction will see.
 contract BasketVault is IBasketVault, Initializable, ReentrancyGuardTransient {
     using SafeERC20 for IERC20;
 
     uint256 internal constant WAD = 1e18;
     uint256 internal constant BPS = 10_000;
     uint256 internal constant USDC_TO_WAD = 1e12; // USDC has 6 decimals
+    uint256 internal constant YEAR = 365 days;
 
     // SweepSkipped reasons
     uint8 internal constant SKIP_NOT_ACTIVE = 1;
@@ -42,6 +48,7 @@ contract BasketVault is IBasketVault, Initializable, ReentrancyGuardTransient {
         uint16 cashOutFeeBps;
         uint16 bufferTargetBps; // share of NAV kept as USDC after a sweep
         uint128 initialNav; // NAV per token at zero supply, WAD
+        uint16 holdingFeeBps; // annual, taken in kind from every holding
     }
 
     struct InitArgs {
@@ -83,11 +90,15 @@ contract BasketVault is IBasketVault, Initializable, ReentrancyGuardTransient {
     uint64 public lastSweep;
     uint64 public lastCheckpoint;
     uint64 public lastKeeperAction;
+    /// When the holding fee was last booked; everything since is still accruing.
+    uint64 public lastFeeAccrual;
 
     /// asset => receiver => amount owed from a redemption that couldn't be delivered
     mapping(address => mapping(address => uint256)) public deferred;
     /// asset => total owed (excluded from holdings)
     mapping(address => uint256) public totalDeferred;
+    /// asset => holding fee booked but not yet paid to the FeeRouter (excluded from holdings)
+    mapping(address => uint256) public holdingFeeOwed;
 
     constructor() {
         _disableInitializers();
@@ -105,6 +116,7 @@ contract BasketVault is IBasketVault, Initializable, ReentrancyGuardTransient {
         _components = a.components;
         _targetBps = a.targetBps;
         lastKeeperAction = uint64(block.timestamp);
+        lastFeeAccrual = uint64(block.timestamp);
     }
 
     // ---------------------------------------------------------------- modifiers
@@ -231,6 +243,7 @@ contract BasketVault is IBasketVault, Initializable, ReentrancyGuardTransient {
         if (mintPaused) revert MintIsPaused();
         if (usdcIn == 0) revert ZeroAmount();
         if (receiver == address(0)) revert ZeroAddress();
+        _bookHoldingFee();
 
         (uint256 value,, bool fresh) = totalValue();
         if (!fresh) revert StaleOracle();
@@ -269,6 +282,7 @@ contract BasketVault is IBasketVault, Initializable, ReentrancyGuardTransient {
         if (receiver == address(0)) revert ZeroAddress();
         uint256 n = _components.length;
         if (minAmounts.length != n + 1) revert LengthMismatch();
+        _bookHoldingFee();
 
         uint256 supply = _token.totalSupply();
         address[] memory assets = new address[](n + 1);
@@ -310,6 +324,7 @@ contract BasketVault is IBasketVault, Initializable, ReentrancyGuardTransient {
     /// float cap. When a check fails the USDC stays in the buffer, which is still part of NAV.
     function sweep(uint256 maxUsdc) external nonReentrant onlyKeeper {
         lastSweep = uint64(block.timestamp);
+        _payHoldingFee();
         (uint256 spendable, uint256[] memory deficits, uint256 deficitSum) = _sweepPlan(maxUsdc);
         if (spendable == 0 || deficitSum == 0) return;
 
@@ -330,8 +345,9 @@ contract BasketVault is IBasketVault, Initializable, ReentrancyGuardTransient {
     }
 
     /// @inheritdoc IBasketVault
-    function checkpoint() external onlyKeeper {
+    function checkpoint() external nonReentrant onlyKeeper {
         lastCheckpoint = uint64(block.timestamp);
+        _payHoldingFee();
         (uint256 value, uint64 asOf, bool fresh) = totalValue();
         uint256 supply = _token.totalSupply();
         emit NavCheckpoint(_navFrom(value, Math.Rounding.Floor), value, supply, fresh, asOf);
@@ -354,6 +370,25 @@ contract BasketVault is IBasketVault, Initializable, ReentrancyGuardTransient {
         return deficitSum > 0 ? spendable : 0;
     }
 
+    /// @notice Pay the holding fee accrued so far to the FeeRouter. Anyone may call it; sweep and checkpoint
+    /// do it anyway.
+    function accrueHoldingFee() external nonReentrant {
+        _payHoldingFee();
+    }
+
+    /// @notice Holding fee not yet paid to the FeeRouter, booked or still accruing, per holding (ordered
+    /// like `holdings()`).
+    function pendingHoldingFee() external view returns (address[] memory assets, uint256[] memory amounts) {
+        uint256 n = _components.length;
+        uint256 f = _pendingFeeFraction();
+        assets = new address[](n + 1);
+        amounts = new uint256[](n + 1);
+        for (uint256 i; i <= n; ++i) {
+            assets[i] = i < n ? _components[i] : address(usdc);
+            amounts[i] = holdingFeeOwed[assets[i]] + Math.mulDiv(_heldBeforeFee(assets[i]), f, WAD);
+        }
+    }
+
     // ---------------------------------------------------------------- guardian
 
     /// @notice Pause or resume minting. There is deliberately no way to pause redemption.
@@ -364,8 +399,50 @@ contract BasketVault is IBasketVault, Initializable, ReentrancyGuardTransient {
 
     // ---------------------------------------------------------------- internals
 
+    /// What holders own of `asset`: the balance, minus shares owed to past redeemers, minus the holding fee
+    /// booked or accrued and not yet paid.
     function _holdingOf(address asset) internal view returns (uint256) {
-        return IERC20(asset).balanceOf(address(this)) - totalDeferred[asset];
+        uint256 held = _heldBeforeFee(asset);
+        return held - Math.mulDiv(held, _pendingFeeFraction(), WAD);
+    }
+
+    function _heldBeforeFee(address asset) internal view returns (uint256) {
+        return IERC20(asset).balanceOf(address(this)) - totalDeferred[asset] - holdingFeeOwed[asset];
+    }
+
+    /// Share of every holding (WAD) the holding fee has claimed since it was last booked.
+    function _pendingFeeFraction() internal view returns (uint256) {
+        uint256 elapsed = block.timestamp - lastFeeAccrual;
+        if (elapsed == 0 || params.holdingFeeBps == 0) return 0;
+        return Math.min(Math.mulDiv(uint256(params.holdingFeeBps) * elapsed, WAD, BPS * YEAR), WAD);
+    }
+
+    /// Books the holding fee accrued since the last booking, from every holding. Storage only: no transfers.
+    /// Rounds down, so dust stays with holders.
+    function _bookHoldingFee() internal {
+        uint256 f = _pendingFeeFraction();
+        lastFeeAccrual = uint64(block.timestamp);
+        if (f == 0) return;
+        uint256 n = _components.length;
+        for (uint256 i; i <= n; ++i) {
+            address asset = i < n ? _components[i] : address(usdc);
+            uint256 fee = Math.mulDiv(_heldBeforeFee(asset), f, WAD);
+            if (fee > 0) holdingFeeOwed[asset] += fee;
+        }
+    }
+
+    /// Books the fee, then sends everything booked to the FeeRouter. An asset that can't move (issuer halt)
+    /// stays booked and is paid on a later call.
+    function _payHoldingFee() internal {
+        _bookHoldingFee();
+        uint256 n = _components.length;
+        for (uint256 i; i <= n; ++i) {
+            address asset = i < n ? _components[i] : address(usdc);
+            uint256 owed = holdingFeeOwed[asset];
+            if (owed == 0) continue;
+            holdingFeeOwed[asset] = 0;
+            if (!_payFeeInKind(asset, owed, IFeeRouter.FeeKind.Holding)) holdingFeeOwed[asset] = owed;
+        }
     }
 
     function _adapter(address asset) internal view returns (IIssuerAdapter) {
@@ -423,12 +500,13 @@ contract BasketVault is IBasketVault, Initializable, ReentrancyGuardTransient {
         }
     }
 
-    /// Sends a fee to the FeeRouter. If the asset can't move (issuer halt), the fee stays in the vault,
-    /// which only benefits remaining holders.
-    function _payFeeInKind(address asset, uint256 amount, IFeeRouter.FeeKind kind) internal {
-        if (!IERC20(asset).trySafeTransfer(address(feeRouter), amount)) return;
+    /// Sends a fee to the FeeRouter; false if the asset can't move (issuer halt). An unpaid cash-out fee
+    /// stays in the vault, which only benefits remaining holders.
+    function _payFeeInKind(address asset, uint256 amount, IFeeRouter.FeeKind kind) internal returns (bool) {
+        if (!IERC20(asset).trySafeTransfer(address(feeRouter), amount)) return false;
         feeRouter.accrue(asset, creator, amount, kind);
         emit FeeAccrued(asset, amount, uint8(kind));
+        return true;
     }
 
     function _sweepPlan(uint256 maxUsdc)

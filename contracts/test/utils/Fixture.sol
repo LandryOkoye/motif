@@ -24,6 +24,8 @@ abstract contract Fixture is Test {
     uint64 internal constant GRACE = 6 hours;
     uint16 internal constant MINT_FEE_BPS = 100; // 1%
     uint16 internal constant CASH_OUT_FEE_BPS = 50; // 0.5%
+    uint16 internal constant HOLDING_FEE_BPS = 100; // 1% a year
+    uint16 internal constant HOLDING_CREATOR_BPS = 7_000;
 
     address internal admin = makeAddr("admin");
     address internal treasury = makeAddr("treasury");
@@ -57,6 +59,7 @@ abstract contract Fixture is Test {
         router = new FeeRouter(admin, treasury);
         router.setCreatorShare(IFeeRouter.FeeKind.Mint, 5_000);
         router.setCreatorShare(IFeeRouter.FeeKind.CashOut, 0);
+        router.setCreatorShare(IFeeRouter.FeeKind.Holding, HOLDING_CREATOR_BPS);
         factory = new MotifFactory(admin, usdc, registry, router, defaultParams(), GRACE);
         router.registerFactory(address(factory));
         factory.setKeeper(keeper, GRACE);
@@ -84,7 +87,8 @@ abstract contract Fixture is Test {
             mintFeeBps: MINT_FEE_BPS,
             cashOutFeeBps: CASH_OUT_FEE_BPS,
             bufferTargetBps: 200,
-            initialNav: 1e18
+            initialNav: 1e18,
+            holdingFeeBps: HOLDING_FEE_BPS
         });
     }
 

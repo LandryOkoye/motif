@@ -50,6 +50,8 @@ contract MotifFactory is IMotifFactory, AccessControl {
     IAssetRegistry public immutable registry;
     IFeeRouter public immutable feeRouter;
 
+    /// The holding fee may never exceed 5% a year.
+    uint16 public constant MAX_HOLDING_FEE_BPS = 500;
     BasketVault.Params public defaults;
     uint256 public launchFeeUsdc;
     address public keeperForwarder;
@@ -206,6 +208,7 @@ contract MotifFactory is IMotifFactory, AccessControl {
     function _setDefaults(BasketVault.Params memory d) internal {
         if (
             d.mintFeeBps > 1_000 || d.cashOutFeeBps > 1_000 || d.bufferTargetBps > 10_000 || d.initialNav == 0
+                || d.holdingFeeBps > MAX_HOLDING_FEE_BPS
         ) {
             revert InvalidParams();
         }

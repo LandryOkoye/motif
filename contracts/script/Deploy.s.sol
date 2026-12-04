@@ -80,7 +80,8 @@ contract Deploy is Script, UpkeepSetup {
                 mintFeeBps: 100,
                 cashOutFeeBps: 50,
                 bufferTargetBps: 200,
-                initialNav: 1e18
+                initialNav: 1e18,
+                holdingFeeBps: 100 // 1% a year, 70% to the creator
             }),
             6 hours
         );
