@@ -1,6 +1,8 @@
 # Foundry
 contracts/out/
 contracts/cache/
+contracts/out-fork/
+contracts/cache-fork/
 contracts/broadcast/*/31337/
 contracts/broadcast/**/31337/
 contracts/broadcast/**/dry-run/

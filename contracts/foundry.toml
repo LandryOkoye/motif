@@ -22,6 +22,14 @@ runs = 128
 depth = 64
 fail_on_revert = false
 
+# Fork tests that run contracts on a real Base node (test/fork/CoinbaseHarness.sol). Dynamic test linking
+# rewrites `new X` in tests into a cheatcode only forge's EVM understands, so it is off here. Own output, so
+# switching profiles doesn't rebuild the default one.
+[profile.fork]
+dynamic_test_linking = false
+out = "out-fork"
+cache_path = "cache-fork"
+
 [profile.ci.fuzz]
 runs = 2048
 

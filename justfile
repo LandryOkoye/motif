@@ -29,8 +29,12 @@ fmt-check:
 
 # Coinbase probe (BuildPlan §9): fork tests, then the pool-depth survey into docs/probe/. Read-only.
 probe:
-    cd contracts && forge test --match-path 'test/fork/*' -vv
+    cd contracts && FOUNDRY_PROFILE=fork forge test --match-path 'test/fork/CoinbaseProbe.t.sol' -vv
     contracts/script/probe/coinbase-probe.sh "${BASE_RPC_URL:-https://base-rpc.publicnode.com}"
+
+# CoinbaseB20Adapter against the real Coinbase stocks and pools on Base mainnet (read-only eth_calls).
+fork-test:
+    cd contracts && FOUNDRY_PROFILE=fork forge test --match-path 'test/fork/*' -vv
 
 # ---------------------------------------------------------------- local stack
 
