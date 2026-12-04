@@ -23,6 +23,12 @@ import {PremiumCurve} from "./PremiumCurve.sol";
 /// Assets leave the vault only through: redeemInKind, claimDeferred (assets already owed to a
 /// redeemer), sweep (USDC → stocks via the adapter), and fees sent to the FeeRouter.
 ///
+/// Cash redemption is queued (D3): `requestCashRedeem` escrows the tokens and locks the NAV per token, and
+/// the keeper's `fillQueued` sells the redeemer's share of every stock for USDC once prices are fresh (the
+/// market is open) and the sale stays in the oracle band. The locked NAV caps the payout: if prices fell in
+/// between, the redeemer gets the value at fill time, so remaining holders never cover the difference. The
+/// owner may cancel any time before the fill; in-kind redemption is always available.
+///
 /// Holding fee: an annual rate (`params.holdingFeeBps`) that streams out of every holding, in kind, so it
 /// needs no oracle. Mint and redeem book it in `holdingFeeOwed` (storage only, to keep user gas low); sweep,
 /// checkpoint and `accrueHoldingFee` pay the booked fee to the FeeRouter. Booked and still-accruing fees are
@@ -40,6 +46,13 @@ contract BasketVault is IBasketVault, Initializable, ReentrancyGuardTransient {
     uint8 internal constant SKIP_STALE = 2;
     uint8 internal constant SKIP_FLOAT_CAP = 3;
     uint8 internal constant SKIP_TRADE_FAILED = 4;
+
+    struct CashRedemption {
+        address owner;
+        address receiver;
+        uint256 tokens; // escrowed in the vault; 0 once filled or cancelled
+        uint256 lockedNav; // NAV per token at request, WAD; caps the payout
+    }
 
     struct Params {
         uint64 alpha; // premium cap, WAD (1e18 = price ≤ 2× NAV)
@@ -74,6 +87,9 @@ contract BasketVault is IBasketVault, Initializable, ReentrancyGuardTransient {
     error NothingDeferred();
     error CannotHold();
     error SweepBandBreached();
+    error NotQueueOwner();
+    error NotQueued();
+    error SaleOutOfBand(address asset);
 
     MotifToken internal _token;
     IERC20 public usdc;
@@ -99,6 +115,11 @@ contract BasketVault is IBasketVault, Initializable, ReentrancyGuardTransient {
     mapping(address => uint256) public totalDeferred;
     /// asset => holding fee booked but not yet paid to the FeeRouter (excluded from holdings)
     mapping(address => uint256) public holdingFeeOwed;
+
+    /// Queued cash redemptions, filled first in, first out: ids in [queueHead, queueTail) are pending.
+    mapping(uint256 => CashRedemption) internal _queue;
+    uint256 public queueHead;
+    uint256 public queueTail;
 
     constructor() {
         _disableInitializers();
@@ -316,6 +337,49 @@ contract BasketVault is IBasketVault, Initializable, ReentrancyGuardTransient {
         emit DeferredClaimed(msg.sender, asset, to, amount);
     }
 
+    // ---------------------------------------------------------------- cash redemption (queued)
+
+    /// @notice Queue a cash redemption of `tokens` for `receiver`. The tokens move into escrow (they stay in the
+    /// supply until the fill) and the current NAV per token is locked as the most the fill will pay.
+    function requestCashRedeem(uint256 tokens, address receiver) external nonReentrant returns (uint256 id) {
+        if (tokens == 0) revert ZeroAmount();
+        if (receiver == address(0)) revert ZeroAddress();
+        _bookHoldingFee();
+        (uint256 nav,,) = navPerToken();
+        // Escrow without an approval: the vault is the token's only minter and burner.
+        _token.burn(msg.sender, tokens);
+        _token.mint(address(this), tokens);
+        id = queueTail++;
+        _queue[id] = CashRedemption(msg.sender, receiver, tokens, nav);
+        emit RedemptionQueued(id, msg.sender, tokens, nav);
+    }
+
+    /// @notice Cancel a queued cash redemption and get the escrowed tokens back.
+    function cancelCashRedeem(uint256 id) external nonReentrant {
+        CashRedemption memory r = _queue[id];
+        if (r.tokens == 0) revert NotQueued();
+        if (msg.sender != r.owner) revert NotQueueOwner();
+        delete _queue[id];
+        _token.burn(address(this), r.tokens);
+        _token.mint(r.owner, r.tokens);
+        emit RedemptionCancelled(id);
+    }
+
+    function queuedRedemption(uint256 id) external view returns (CashRedemption memory) {
+        return _queue[id];
+    }
+
+    /// @notice Pending cash redemptions (cancelled ones included until the keeper passes them).
+    function queueLength() external view returns (uint256) {
+        return queueTail - queueHead;
+    }
+
+    /// @notice The NAV per token a request now would lock, and the most USDC (6 decimals) its fill could pay.
+    function previewCashRedeem(uint256 tokens) external view returns (uint256 lockedNav, uint256 maxUsdcOut) {
+        (lockedNav,,) = navPerToken();
+        maxUsdcOut = _cashCap(tokens, lockedNav);
+    }
+
     // ---------------------------------------------------------------- automation
 
     /// @inheritdoc IBasketVault
@@ -354,8 +418,58 @@ contract BasketVault is IBasketVault, Initializable, ReentrancyGuardTransient {
     }
 
     /// @inheritdoc IBasketVault
-    /// @dev Queued cash redemption arrives in M3; until then the queue is always empty.
-    function fillQueued(uint256) external onlyKeeper {}
+    /// @dev Fills up to `maxCount` requests in order. When one can't fill (stale prices, a sale outside the
+    /// band, an issuer halt) it stops there, so later requests never jump the queue; the next call retries.
+    function fillQueued(uint256 maxCount) external nonReentrant onlyKeeper {
+        _payHoldingFee();
+        uint256 head = queueHead;
+        uint256 tail = queueTail;
+        uint256 filled;
+        while (head < tail && filled < maxCount) {
+            if (_queue[head].tokens == 0) {
+                ++head; // cancelled
+                continue;
+            }
+            try this.executeFill(head) {
+                ++head;
+                ++filled;
+            } catch {
+                emit RedemptionFillSkipped(head);
+                break;
+            }
+        }
+        queueHead = head;
+    }
+
+    /// @notice One fill. Callable only by the vault itself, from `fillQueued`, so a failed fill rolls back alone.
+    /// Sells the request's pro-rata share of every stock (net of the cash-out fee, taken in kind), adds its
+    /// share of the USDC buffer, and pays the lower of that cash and the locked value. Any excess stays in the
+    /// vault for the remaining holders.
+    function executeFill(uint256 id) external {
+        if (msg.sender != address(this)) revert NotKeeper();
+        CashRedemption memory r = _queue[id];
+        delete _queue[id];
+        uint256 supply = _token.totalSupply();
+        IERC20 u = usdc;
+        uint256 n = _components.length;
+        // Take every share before selling anything: the sales add USDC that isn't the redeemer's to share in.
+        uint256[] memory nets = new uint256[](n + 1);
+        uint256[] memory fees = new uint256[](n + 1);
+        for (uint256 i; i <= n; ++i) {
+            (nets[i], fees[i]) =
+                _redeemSplit(_holdingOf(i < n ? _components[i] : address(u)), r.tokens, supply);
+        }
+        uint256 cash = nets[n];
+        for (uint256 i; i <= n; ++i) {
+            address asset = i < n ? _components[i] : address(u);
+            if (fees[i] > 0) _payFeeInKind(asset, fees[i], IFeeRouter.FeeKind.CashOut);
+            if (i < n && nets[i] > 0) cash += _sell(asset, nets[i]);
+        }
+        _token.burn(address(this), r.tokens);
+        uint256 paid = Math.min(cash, _cashCap(r.tokens, r.lockedNav));
+        if (paid > 0) u.safeTransfer(r.receiver, paid);
+        emit RedemptionFilled(id, r.receiver, paid);
+    }
 
     /// @notice One sweep trade. Callable only by the vault itself, from `sweep`.
     function executeSweepTrade(address asset, uint256 alloc) external {
@@ -398,6 +512,31 @@ contract BasketVault is IBasketVault, Initializable, ReentrancyGuardTransient {
     }
 
     // ---------------------------------------------------------------- internals
+
+    /// Most USDC a cash redemption of `tokens` locked at `nav` may pay: their value at `nav`, minus the
+    /// cash-out fee, rounded down.
+    function _cashCap(uint256 tokens, uint256 nav) internal view returns (uint256) {
+        uint256 value = Math.mulDiv(tokens, nav, WAD) / USDC_TO_WAD;
+        return value - Math.mulDiv(value, params.cashOutFeeBps, BPS, Math.Rounding.Ceil);
+    }
+
+    /// Sells `amount` of `asset` for USDC through its adapter, within the oracle band; returns the USDC received.
+    /// Reverts (rolling back the fill) on a stale price or a sale outside the band.
+    function _sell(address asset, uint256 amount) internal returns (uint256 received) {
+        IAssetRegistry.AssetConfig memory c = registry.config(asset);
+        IIssuerAdapter adapter = IIssuerAdapter(c.adapter);
+        (uint256 value,, bool fresh) = adapter.valueOf(asset, amount);
+        if (!fresh) revert StaleOracle();
+        uint256 minUsdc = Math.mulDiv(value / USDC_TO_WAD, BPS - c.bandBps, BPS, Math.Rounding.Ceil);
+        IERC20 u = usdc;
+        uint256 before = u.balanceOf(address(this));
+        IERC20(asset).forceApprove(address(adapter), amount);
+        adapter.sell(asset, amount, minUsdc, address(this));
+        IERC20(asset).forceApprove(address(adapter), 0);
+        // Don't trust the adapter's return value: check what actually arrived.
+        received = u.balanceOf(address(this)) - before;
+        if (received < minUsdc) revert SaleOutOfBand(asset);
+    }
 
     /// What holders own of `asset`: the balance, minus shares owed to past redeemers, minus the holding fee
     /// booked or accrued and not yet paid.

@@ -90,10 +90,18 @@ function deferred(address asset, address receiver) external view returns (uint25
 function pendingHoldingFee() external view returns (address[] memory assets, uint256[] memory amounts); // not yet paid to the FeeRouter
 function accrueHoldingFee() external; // anyone; pays the fee to the FeeRouter (sweep and checkpoint do it too)
 
+// Cash redemption (queued; in-kind stays instant). No approval needed: the vault escrows the tokens itself.
+function requestCashRedeem(uint256 tokens, address receiver) external returns (uint256 id);
+function cancelCashRedeem(uint256 id) external; // owner only, any time before the fill
+function previewCashRedeem(uint256 tokens) external view returns (uint256 lockedNav, uint256 maxUsdcOut);
+function queuedRedemption(uint256 id) external view returns (CashRedemption memory); // (owner, receiver, tokens, lockedNav); tokens = 0 once filled or cancelled
+function queueLength() external view returns (uint256);
+function queueHead() external view returns (uint256); // ids below this are done
+
 // Automation (MotifUpkeep only; anyone after keeperGracePeriod with no keeper success)
 function sweep(uint256 maxUsdc) external;
 function checkpoint() external;
-function fillQueued(uint256 maxCount) external; // no-op until M3
+function fillQueued(uint256 maxCount) external; // fills queued cash redemptions in order
 function executeSweepTrade(address asset, uint256 alloc) external; // internal plumbing: only the vault may call it
 ```
 
@@ -109,6 +117,7 @@ Rules the UI depends on:
 - **Deferred delivery:** if a stock can't be delivered (issuer paused it, or the receiver is on Coinbase's blocklist), the redeem still succeeds. That share goes to `deferred(asset, receiver)` and an `InKindDeferred` event fires. Show a "Claim" button that calls `claimDeferred(asset, to)`.
 - **Slippage:** set `minTokensOut` and `minAmounts` from the preview minus your tolerance. Both revert with `Slippage()`. The holding fee keeps streaming between the preview and the block, so a redeem with `minAmounts` equal to the preview can revert: always leave some tolerance.
 - **Holding fee:** `params().holdingFeeBps` a year (1% on the demo deployments), taken from every holding, 70% to the creator. NAV, `holdings()` and the previews already deduct it, so show them as they are. Show the rate in the disclosures.
+- **Cash redemption:** `requestCashRedeem` moves the tokens into escrow and locks today's NAV. The keeper fills it once the market is open (prices fresh) and the sales stay within the oracle band, usually within minutes in market hours. The payout is the share's value at fill time, **capped** at `previewCashRedeem().maxUsdcOut`: show "up to X USDC", and explain that if prices fall before the fill, they get less. Show pending requests with a Cancel button (`RedemptionQueued` by owner, then `queuedRedemption(id).tokens > 0`). `RedemptionFillSkipped` means it is waiting for the market.
 - **Gas:** the first mint or redeem after a quiet period also books the holding fee for each holding, so add headroom to gas estimates (viem's estimate × 1.3 is enough).
 
 **Events** (all indexed by the subgraph)
@@ -210,6 +219,7 @@ Wallets 1–5 then buy into all three. The keeper sweeps and checkpoints each mo
 
 ## Done
 
+- **2026-12-04:** Queued cash redemption (backend, M3). New vault functions listed under "Cash redemption"; `fillQueued` now works. Events: `RedemptionQueued` and `RedemptionFilled` as in Seam v0, plus `RedemptionCancelled(id)` and `RedemptionFillSkipped(id)`. `MotifUpkeep` gains job 2 (fill). The subgraph doesn't index the queue yet; read it from the vault. The locked NAV is a cap, not a guarantee (see Rules). Non-breaking.
 - **2026-12-04:** Holding fee (backend, M3). `params()` gains a 7th field, `holdingFeeBps` (appended, so existing decoders still read the first six). New views `pendingHoldingFee()` and `accrueHoldingFee()`. Holding fees reach creators in stocks through `FeeRouter` (`FeeAccrued` kind 2), so `CreatorEarning` rows appear per stock. Redeem `minAmounts` need tolerance (see Rules). Non-breaking.
 - **2026-12-04:** Keeper runs from a Render worker until CRE Deploy Access is granted (backend). This is the
   project's only server, and it's temporary: a keeper bot (`automation/keeper/keep.sh`) calls

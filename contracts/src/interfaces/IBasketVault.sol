@@ -32,6 +32,9 @@ interface IBasketVault {
     event Paused(bool mintPaused);
     event RedemptionQueued(uint256 indexed id, address indexed owner, uint256 tokens, uint256 lockedNav);
     event RedemptionFilled(uint256 indexed id, address indexed receiver, uint256 usdcOut);
+    event RedemptionCancelled(uint256 indexed id);
+    /// @notice The request at the head of the queue couldn't fill now (stale prices, sale out of band); it stays.
+    event RedemptionFillSkipped(uint256 indexed id);
 
     function token() external view returns (address);
     function creator() external view returns (address);
@@ -55,6 +58,11 @@ interface IBasketVault {
         external
         view
         returns (uint64 lastSweepAt, uint64 lastCheckpointAt, uint256 bufferUsdc, bool isMintPaused);
+
+    function requestCashRedeem(uint256 tokens, address receiver) external returns (uint256 id);
+    function cancelCashRedeem(uint256 id) external;
+    function previewCashRedeem(uint256 tokens) external view returns (uint256 lockedNav, uint256 maxUsdcOut);
+    function queueLength() external view returns (uint256);
 
     function sweep(uint256 maxUsdc) external;
     function checkpoint() external;
