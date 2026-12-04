@@ -1,6 +1,7 @@
 // motif-keep workflow logic: the Chainlink CRE workflow that keeps Motif vaults swept and checkpointed.
 //
-// On a cron schedule it asks MotifUpkeep.checkUpkeep whether each job (0 = sweep, 1 = checkpoint) has work.
+// On a cron schedule it asks MotifUpkeep.checkUpkeep whether each job (0 = sweep, 1 = checkpoint, 2 = fill
+// queued cash redemptions) has work.
 // When one does, the DON signs checkUpkeep's performData as a report and the CRE forwarder delivers it to
 // MotifUpkeep.onReport, which re-checks every vault before acting. Reads use the last finalized block so
 // every node sees the same state.
@@ -40,6 +41,7 @@ export const UPKEEP_ABI = parseAbi(["function checkUpkeep(bytes checkData) view 
 const JOBS = [
   { id: 0, name: "sweep" },
   { id: 1, name: "checkpoint" },
+  { id: 2, name: "fill" },
 ] as const;
 
 function evmClientFor(config: Config): EVMClient {
@@ -76,7 +78,15 @@ export const onCron = (runtime: Runtime<Config>): string => {
 
   const done: string[] = [];
   for (const job of JOBS) {
-    const [needed, performData] = checkUpkeep(runtime, evm, upkeep, job.id);
+    let needed: boolean;
+    let performData: Hex;
+    try {
+      [needed, performData] = checkUpkeep(runtime, evm, upkeep, job.id);
+    } catch (e) {
+      // An upkeep deployed before this job existed reverts with UnknownJob; the other jobs still run.
+      runtime.log(`${job.name}: check failed: ${e instanceof Error ? e.message : String(e)}`);
+      continue;
+    }
     if (!needed) {
       runtime.log(`${job.name}: nothing due`);
       continue;

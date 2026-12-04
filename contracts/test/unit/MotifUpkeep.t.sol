@@ -137,8 +137,8 @@ contract MotifUpkeepTest is Fixture {
     }
 
     function test_checkUpkeep_rejectsUnknownJob() public {
-        vm.expectRevert(abi.encodeWithSelector(MotifUpkeep.UnknownJob.selector, uint8(2)));
-        upkeep.checkUpkeep(abi.encode(uint8(2), uint256(0), uint256(10)));
+        vm.expectRevert(abi.encodeWithSelector(MotifUpkeep.UnknownJob.selector, uint8(3)));
+        upkeep.checkUpkeep(abi.encode(uint8(3), uint256(0), uint256(10)));
     }
 
     function test_settings_onlyParamRole() public {

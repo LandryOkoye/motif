@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Keeper bot: runs MotifUpkeep's jobs from a plain wallet, no Chainlink account needed. For each job
-# (0 = sweep, 1 = checkpoint) it calls checkUpkeep and, when work is due, sends performUpkeep with the
-# returned performData. MotifUpkeep re-checks every vault before acting, so a stale or repeated call is harmless.
+# (0 = sweep, 1 = checkpoint, 2 = fill queued cash redemptions) it calls checkUpkeep and, when work is due,
+# sends performUpkeep with the returned performData. MotifUpkeep re-checks every vault before acting, so a stale or repeated call is harmless.
 #
 # Env:
 #   RPC_URL         JSON-RPC endpoint
@@ -19,15 +19,23 @@ retries="${KEEP_RETRIES:-3}"
 # Each vault runs inside try/catch, so an estimated gas limit is too tight: the estimate only needs the outer
 # call to succeed, and the heaviest vault's job then runs out of gas, is caught, and stays due every round.
 gas="${KEEP_GAS_LIMIT:-5000000}"
-jobs=(sweep checkpoint)
+jobs=(sweep checkpoint fill)
+UNKNOWN_JOB="$(cast sig 'UnknownJob(uint8)' | cut -c3-)"
 
 log() { echo "$(date -u +%FT%TZ) $*"; }
 
 # One job: check, and perform if due. Fails only on RPC or transaction errors.
 job() {
   local id="$1" out needed data tx
-  out="$(cast call --rpc-url "$RPC_URL" "$UPKEEP_ADDRESS" 'checkUpkeep(bytes)(bool,bytes)' \
-    "$(cast abi-encode 'f(uint8,uint256,uint256)' "$id" 0 "$max")")" || return 1
+  if ! out="$(cast call --rpc-url "$RPC_URL" "$UPKEEP_ADDRESS" 'checkUpkeep(bytes)(bool,bytes)' \
+    "$(cast abi-encode 'f(uint8,uint256,uint256)' "$id" 0 "$max")" 2>&1)"; then
+    # An upkeep deployed before this job existed reverts with UnknownJob(uint8): nothing to do.
+    if grep -q "$UNKNOWN_JOB" <<<"$out"; then
+      log "${jobs[$id]}: not supported by this upkeep"
+      return 0
+    fi
+    return 1
+  fi
   needed="$(sed -n 1p <<<"$out")"
   data="$(sed -n 2p <<<"$out")"
   if [ "$needed" != "true" ]; then
@@ -42,7 +50,7 @@ job() {
 
 round() {
   local id try
-  for id in 0 1; do
+  for id in 0 1 2; do
     for ((try = 1; try <= retries; try++)); do
       job "$id" && break
       log "${jobs[$id]}: failed (try $try of $retries)"

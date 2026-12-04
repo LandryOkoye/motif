@@ -19,13 +19,17 @@ import {BasketVault} from "../core/BasketVault.sol";
 ///
 /// `checkData` is
 /// `abi.encode(uint8 job, uint256 offset, uint256 limit)`: job 0 sweeps vaults with buffer to spend, job 1
-/// checkpoints vaults whose last checkpoint is at least `checkpointInterval` old. A sweep is due only once
+/// checkpoints vaults whose last checkpoint is at least `checkpointInterval` old, and job 2 fills queued cash
+/// redemptions in vaults whose prices are fresh (the market is open). A sweep is due only once
 /// the vault can spend at least `minSweepUsdc`, so rounding dust never keeps an upkeep firing.
 contract MotifUpkeep is IAutomationCompatible, IReceiver, AccessControl {
     bytes32 public constant PARAM_ROLE = keccak256("PARAM_ROLE");
 
     uint8 public constant JOB_SWEEP = 0;
     uint8 public constant JOB_CHECKPOINT = 1;
+    uint8 public constant JOB_FILL = 2;
+    /// Most queued redemptions one vault fills per job.
+    uint256 public constant FILLS_PER_VAULT = 10;
 
     error NotForwarder();
     error UnknownJob(uint8 job);
@@ -72,7 +76,7 @@ contract MotifUpkeep is IAutomationCompatible, IReceiver, AccessControl {
         returns (bool upkeepNeeded, bytes memory performData)
     {
         (uint8 job, uint256 offset, uint256 limit) = abi.decode(checkData, (uint8, uint256, uint256));
-        if (job > JOB_CHECKPOINT) revert UnknownJob(job);
+        if (job > JOB_FILL) revert UnknownJob(job);
         address[] memory slice = factory.motifs(offset, limit);
         address[] memory due = new address[](slice.length < maxBatch ? slice.length : maxBatch);
         uint256 n;
@@ -114,7 +118,7 @@ contract MotifUpkeep is IAutomationCompatible, IReceiver, AccessControl {
 
     function _perform(bytes calldata performData) internal {
         (uint8 job, address[] memory vaults) = abi.decode(performData, (uint8, address[]));
-        if (job > JOB_CHECKPOINT) revert UnknownJob(job);
+        if (job > JOB_FILL) revert UnknownJob(job);
         uint256 n = vaults.length < maxBatch ? vaults.length : maxBatch;
         for (uint256 i; i < n; ++i) {
             BasketVault v = BasketVault(vaults[i]);
@@ -124,8 +128,12 @@ contract MotifUpkeep is IAutomationCompatible, IReceiver, AccessControl {
                 try v.sweep(type(uint256).max) {
                     ok = true;
                 } catch {}
-            } else {
+            } else if (job == JOB_CHECKPOINT) {
                 try v.checkpoint() {
+                    ok = true;
+                } catch {}
+            } else {
+                try v.fillQueued(FILLS_PER_VAULT) {
                     ok = true;
                 } catch {}
             }
@@ -161,8 +169,13 @@ contract MotifUpkeep is IAutomationCompatible, IReceiver, AccessControl {
             uint256 usdc = BasketVault(vault).sweepableUsdc();
             return usdc > 0 && usdc >= minSweepUsdc;
         }
-        (, uint64 lastCheckpointAt,,) = BasketVault(vault).status();
-        return block.timestamp >= uint256(lastCheckpointAt) + checkpointInterval;
+        if (job == JOB_CHECKPOINT) {
+            (, uint64 lastCheckpointAt,,) = BasketVault(vault).status();
+            return block.timestamp >= uint256(lastCheckpointAt) + checkpointInterval;
+        }
+        if (BasketVault(vault).queueLength() == 0) return false;
+        (,, bool fresh) = BasketVault(vault).navPerToken();
+        return fresh;
     }
 
     function _setSettings(uint64 checkpointInterval_, uint16 maxBatch_, uint256 minSweepUsdc_) internal {

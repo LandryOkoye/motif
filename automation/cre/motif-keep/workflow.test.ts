@@ -46,9 +46,9 @@ function run(due: number[]) {
 }
 
 describe("motif-keep", () => {
-  test("checks both jobs and writes nothing when nothing is due", () => {
+  test("checks every job and writes nothing when nothing is due", () => {
     const r = run([]);
-    expect(r.asked).toEqual([0, 1]);
+    expect(r.asked).toEqual([0, 1, 2]);
     expect(r.writes()).toBe(0);
     expect(r.result).toBe("nothing due");
   });
@@ -64,6 +64,26 @@ describe("motif-keep", () => {
     const r = run([1]);
     expect(r.writes()).toBe(1);
     expect(r.result).toStartWith("checkpoint:");
+  });
+
+  test("fills queued cash redemptions", () => {
+    const r = run([2]);
+    expect(r.writes()).toBe(1);
+    expect(r.result).toStartWith("fill:");
+  });
+
+  test("a job the upkeep doesn't know is skipped; the others still run", () => {
+    const evm = EvmMock.testInstance(BASE_SEPOLIA);
+    const upkeep = addContractMock(evm, { address: UPKEEP, abi: UPKEEP_ABI });
+    upkeep.checkUpkeep = (checkData: unknown) => {
+      const [job] = decodeAbiParameters([{ type: "uint8" }, { type: "uint256" }, { type: "uint256" }], checkData as Hex);
+      if (job === 2) throw new Error("execution reverted: UnknownJob(2)");
+      return job === 0 ? [true, performData(0)] : [false, "0x"];
+    };
+    upkeep.writeReport = () => ({ txStatus: TxStatus.SUCCESS, txHash: new Uint8Array(32).fill(1) }) as any;
+    const runtime = newTestRuntime();
+    (runtime as any).config = config;
+    expect(onCron(runtime as any)).toBe("sweep:0x" + "01".repeat(32));
   });
 
   test("refuses to run before the upkeep address is configured", () => {
