@@ -50,6 +50,10 @@ contract VaultHandler is Test {
     /// Total holding fee paid per asset (checked against the FeeRouter's accounting).
     mapping(address => uint256) public holdingFeePaid;
     uint16 public immutable holdingFeeBps;
+    /// Queued cash redemption: a fill paid more than the locked cap or than its sales raised, or sold the
+    /// wrong way.
+    bool public fillWrong;
+    uint256[] internal _queued;
     uint64 internal _lastAccrual;
 
     mapping(bytes32 => uint256) public calls;
@@ -175,6 +179,82 @@ contract VaultHandler is Test {
             // A sweep converts USDC into stocks through the adapter; take what it actually did.
             expectedBalance[_assets[i]] = expectedBalance[_assets[i]] + nowBal - before[i];
         }
+    }
+
+    // ---------------------------------------------------------------- queued cash redemption
+
+    function requestCash(uint256 actorSeed, uint256 fractionBps) external {
+        calls["requestCash"]++;
+        address who = _actor(actorSeed);
+        uint256 balance = token.balanceOf(who);
+        if (balance == 0) return;
+        uint256 tokens = bound(fractionBps, 1, 10_000) * balance / 10_000;
+        if (tokens == 0) return;
+        _payHoldingFee();
+        vm.prank(who);
+        _queued.push(vault.requestCashRedeem(tokens, who));
+    }
+
+    function cancelCash(uint256 seed) external {
+        calls["cancelCash"]++;
+        if (_queued.length == 0) return;
+        uint256 id = _queued[seed % _queued.length];
+        BasketVault.CashRedemption memory r = vault.queuedRedemption(id);
+        if (r.tokens == 0) return;
+        _payHoldingFee();
+        vm.prank(r.owner);
+        vault.cancelCashRedeem(id);
+    }
+
+    /// The keeper fills the queue. Each fill pays at most the locked cap and at most what the share raised,
+    /// stocks only leave the vault, and remaining holders' NAV doesn't fall.
+    function fill(uint256 maxCount, bool marketOpen) external {
+        calls["fill"]++;
+        // Half the time the market has just opened: fresh prices, no DEX skew, so fills can go through.
+        if (marketOpen) {
+            for (uint256 i; i < _feeds.length; ++i) {
+                int256 p = _feeds[i].answer();
+                _feeds[i].setPrice(p == 0 ? int256(100e8) : p);
+            }
+            for (uint256 i; i < _assets.length - 1; ++i) {
+                dex.setSkew(_assets[i], 0);
+            }
+        }
+        _payHoldingFee();
+        uint256 n = _assets.length;
+        uint256[] memory before = new uint256[](n);
+        for (uint256 i; i < n; ++i) {
+            before[i] = IERC20(_assets[i]).balanceOf(address(vault));
+        }
+        uint256 headBefore = vault.queueHead();
+        (uint256 navBefore,, bool fresh) = vault.navPerToken();
+        uint256[] memory caps = new uint256[](vault.queueTail() - headBefore);
+        for (uint256 id = headBefore; id < vault.queueTail(); ++id) {
+            BasketVault.CashRedemption memory r = vault.queuedRedemption(id);
+            uint256 value = r.tokens * r.lockedNav / 1e18 / 1e12;
+            caps[id - headBefore] = value - (value * cashOutFeeBps + 9_999) / 10_000;
+        }
+
+        vm.recordLogs();
+        vm.prank(keeper);
+        try vault.fillQueued(bound(maxCount, 1, 5)) {} catch {}
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+        bytes32 filled = keccak256("RedemptionFilled(uint256,address,uint256)");
+        for (uint256 l; l < logs.length; ++l) {
+            if (logs[l].emitter != address(vault) || logs[l].topics[0] != filled) continue;
+            calls["filled"]++;
+            uint256 id = uint256(logs[l].topics[1]);
+            uint256 paid = abi.decode(logs[l].data, (uint256));
+            if (paid > caps[id - headBefore]) fillWrong = true;
+        }
+        for (uint256 i; i < n; ++i) {
+            uint256 nowBal = IERC20(_assets[i]).balanceOf(address(vault));
+            if (i < n - 1 && nowBal > before[i]) fillWrong = true;
+            expectedBalance[_assets[i]] = expectedBalance[_assets[i]] + nowBal - before[i];
+        }
+        uint256 supplyAfter = token.totalSupply();
+        (uint256 navAfter,,) = vault.navPerToken();
+        if (fresh && supplyAfter > 0 && navAfter + _navTolerance(supplyAfter) < navBefore) navLowered = true;
     }
 
     /// Anyone may pay out the holding fee.

@@ -49,7 +49,9 @@ contract VaultInvariantsTest is Fixture {
         for (uint256 a; a < actors.length; ++a) {
             sumBalances += token.balanceOf(actors[a]);
         }
-        assertEq(sumBalances, supply, "tokens exist outside the holders");
+        // Tokens escrowed for queued cash redemptions sit in the vault.
+        sumBalances += token.balanceOf(address(vault));
+        assertEq(sumBalances, supply, "tokens exist outside the holders and the queue escrow");
         if (supply == 0) return;
 
         (address[] memory assets, uint256[] memory holdings,) = vault.holdings();
@@ -58,6 +60,7 @@ contract VaultInvariantsTest is Fixture {
             for (uint256 a; a < actors.length; ++a) {
                 claims += holdings[i] * token.balanceOf(actors[a]) / supply;
             }
+            claims += holdings[i] * token.balanceOf(address(vault)) / supply;
             assertLe(claims, holdings[i], "claims exceed holding");
             assertLe(
                 vault.totalDeferred(assets[i]) + vault.holdingFeeOwed(assets[i]),
@@ -79,6 +82,11 @@ contract VaultInvariantsTest is Fixture {
         }
         assertFalse(handler.sweepWrongWay(), "a sweep took stocks out or USDC in");
         assertFalse(handler.holdingFeeWrong(), "a holding fee payout broke the rate or missed the router");
+    }
+
+    /// Queued cash redemption: a fill never pays above the NAV locked at request (minus the cash-out fee).
+    function invariant_cashFillWithinLockedNav() public view {
+        assertFalse(handler.fillWrong(), "a fill paid above its cap or moved stocks the wrong way");
     }
 
     /// 6. A sweep never trades outside the oracle band, above the per-sweep cap or above the float cap.
