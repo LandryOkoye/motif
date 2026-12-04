@@ -26,6 +26,7 @@ run the keeper jobs, and it can run them by hand:
 ```
 just keep base-sepolia            # sweep and checkpoint, as Automation would
 just prices-refresh base-sepolia  # re-stamp the mock feeds; they go stale after 1 day
+just demo-sepolia                 # launch $ONCHAIN and buy 1,000 mock USDC of it, so the keeper has work
 ```
 
 ## 2. Automate the keeper jobs with Chainlink CRE

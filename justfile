@@ -103,6 +103,38 @@ deploy-sepolia:
     cd contracts && forge script script/Deploy.s.sol --rpc-url "$BASE_SEPOLIA_RPC_URL" --broadcast --slow -q
     echo "wrote deployments/84532.json"
 
+# Re-runnable: once $ONCHAIN exists it only buys more. The keeper sweeps the USDC (100 or more) on its next round.
+# Demo data: launch $ONCHAIN (COIN, CRCL, MSTR) from the deployer and buy it with mock USDC.
+demo-sepolia usdc="1000": (_demo "base-sepolia" usdc)
+
+_demo net usdc:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    eval "$(just _net {{net}} 0)"
+    f="$(jq -r .contracts.MotifFactory "$dep")"; usdc="$(jq -r .contracts.USDC "$dep")"
+    me="$(cast wallet address --private-key "$key")"
+    asset() { jq -r ".assets.$1.token" "$dep"; }
+    tx() { cast send -q --rpc-url "$rpc" --private-key "$key" "$@"; }
+    just prices-refresh {{net}}
+    if [ "$(cast call --rpc-url "$rpc" "$f" 'symbolTaken(bytes32)(bool)' "$(cast keccak ONCHAIN)")" = "false" ]; then
+        tx "$f" 'createMotif((string,string,string,string,address[],uint16[],uint8,uint8))' \
+            "(\"Onchain Economy\",\"ONCHAIN\",\"The companies building the rails: an exchange, a stablecoin issuer and the biggest corporate bitcoin treasury.\",\"crypto\",[$(asset COIN),$(asset CRCL),$(asset MSTR)],[4000,3000,3000],0,0)"
+        echo "launched \$ONCHAIN"
+    fi
+    vault=""
+    for v in $(cast call --rpc-url "$rpc" "$f" 'motifs(uint256,uint256)(address[])' 0 1000 | tr -d '[],'); do
+        t="$(cast call --rpc-url "$rpc" "$v" 'token()(address)')"
+        [ "$(cast call --rpc-url "$rpc" "$t" 'symbol()(string)')" = '"ONCHAIN"' ] && vault="$v" && break
+    done
+    [ -n "$vault" ] || { echo "\$ONCHAIN not found" >&2; exit 1; }
+    amount="$(cast parse-units "{{usdc}}" 6)"
+    tx "$usdc" 'mint(address,uint256)' "$me" "$amount"
+    tx "$usdc" 'approve(address,uint256)' "$vault" "$amount"
+    quote="$(cast call --rpc-url "$rpc" "$vault" 'previewMint(uint256)(uint256,uint256,uint256)' "$amount" | sed -n 1p | awk '{print $1}')"
+    tx "$vault" 'mint(uint256,uint256,address)' "$amount" "$(echo "$quote * 99 / 100" | bc)" "$me"
+    echo "bought \$ONCHAIN with {{usdc}} USDC (vault $vault)"
+    echo "sweepable now: $(cast call --rpc-url "$rpc" "$vault" 'sweepableUsdc()(uint256)' | awk '{print $1}') (6 decimals); the keeper sweeps it at 100 USDC or more"
+
 # Hex checkData for MotifUpkeep.checkUpkeep: job 0 = sweep, 1 = checkpoint (first 100 motifs).
 upkeep-checkdata job:
     @cast abi-encode 'f(uint8,uint256,uint256)' {{job}} 0 100
