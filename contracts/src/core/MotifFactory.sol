@@ -38,11 +38,13 @@ contract MotifFactory is IMotifFactory, AccessControl {
     error UnsupportedDividendMode(uint8 mode);
     error EmptyName();
     error InvalidParams();
+    error NotMotifVault();
 
     event DefaultsSet(BasketVault.Params params);
     event LaunchFeeSet(uint256 usdcAmount);
     event KeeperSet(address forwarder, uint64 gracePeriod);
     event SymbolBlocklistSet(bytes32 indexed symbolHash, string symbol, bool blocked);
+    event TvlCapsSet(uint256 motifCapUsdc, uint256 globalCapUsdc);
 
     address public immutable tokenImplementation;
     address public immutable vaultImplementation;
@@ -64,6 +66,13 @@ contract MotifFactory is IMotifFactory, AccessControl {
     mapping(bytes32 => bool) public symbolTaken;
     /// keccak256(symbol) => blocked (real stock tickers, offensive terms)
     mapping(bytes32 => bool) public symbolBlocked;
+
+    /// @inheritdoc IMotifFactory
+    uint256 public motifTvlCapUsdc;
+    /// @inheritdoc IMotifFactory
+    uint256 public globalTvlCapUsdc;
+    /// @inheritdoc IMotifFactory
+    uint256 public totalNetDepositsUsdc;
 
     constructor(
         address admin,
@@ -170,6 +179,26 @@ contract MotifFactory is IMotifFactory, AccessControl {
     function setLaunchFee(uint256 usdcAmount) external onlyRole(PARAM_ROLE) {
         launchFeeUsdc = usdcAmount;
         emit LaunchFeeSet(usdcAmount);
+    }
+
+    /// @notice Set the TVL caps (USDC, 6 decimals; 0 = no cap). Caps only stop new mints; lowering one below
+    /// the current TVL never touches existing holders or redemptions.
+    function setTvlCaps(uint256 motifCapUsdc, uint256 globalCapUsdc) external onlyRole(PARAM_ROLE) {
+        motifTvlCapUsdc = motifCapUsdc;
+        globalTvlCapUsdc = globalCapUsdc;
+        emit TvlCapsSet(motifCapUsdc, globalCapUsdc);
+    }
+
+    /// @inheritdoc IMotifFactory
+    /// @dev Removals saturate at zero, so a report can never revert a redemption.
+    function recordNetDeposits(int256 delta) external {
+        if (!isMotifVault[msg.sender]) revert NotMotifVault();
+        if (delta >= 0) {
+            totalNetDepositsUsdc += uint256(delta);
+        } else {
+            uint256 d = uint256(-delta);
+            totalNetDepositsUsdc = d >= totalNetDepositsUsdc ? 0 : totalNetDepositsUsdc - d;
+        }
     }
 
     function setKeeper(address forwarder, uint64 gracePeriod) external onlyRole(PARAM_ROLE) {

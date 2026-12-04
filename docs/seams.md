@@ -86,6 +86,10 @@ function status() external view returns (uint64 lastSweepAt, uint64 lastCheckpoi
 function params() external view returns (uint64 alpha, uint128 k, uint16 mintFeeBps, uint16 cashOutFeeBps, uint16 bufferTargetBps, uint128 initialNav, uint16 holdingFeeBps);
 function deferred(address asset, address receiver) external view returns (uint256);
 
+// TVL caps
+function maxMintUsdc() external view returns (uint256); // most one mint can take now (gross, fee included); max uint = no cap
+function netDepositsUsdc() external view returns (uint256);
+
 // Holding fee (annual holdingFeeBps, taken in kind from every holding)
 function pendingHoldingFee() external view returns (address[] memory assets, uint256[] memory amounts); // not yet paid to the FeeRouter
 function accrueHoldingFee() external; // anyone; pays the fee to the FeeRouter (sweep and checkpoint do it too)
@@ -110,6 +114,7 @@ Rules the UI depends on:
 - **Ordering:** `holdings()`, `previewRedeem()` and `minAmounts` all use the same order: **components in basket order, then USDC last**. USDC's `targetBps` is 0.
 - **`previewMint` reverts with `StaleOracle()`** when any held stock's price is stale. Show "minting paused: prices stale". Redemption is never affected.
 - **`mint` reverts with `MintIsPaused()`** when a guardian paused minting. Check `status().isMintPaused` first.
+- **TVL caps:** `mint` reverts with `MotifTvlCapReached(roomUsdc)` or `GlobalTvlCapReached(roomUsdc)` past a cap. Cap the Buy input at `maxMintUsdc()` and show "this motif is full" at 0. The motif cap counts value at oracle prices, so a rally can fill it without new mints. Redemption is never capped. Factory views: `motifTvlCapUsdc()`, `globalTvlCapUsdc()`, `totalNetDepositsUsdc()` (demo deployments: $1M per motif, $5M in total).
 - **`pricePerToken` includes the mint fee.** Floor and max loss to hype (BuildPlan §6):
   - `floor = navPerToken × (1 − cashOutFeeBps / 10_000)`
   - `maxLossToHype = 1 − floor / pricePerToken`
@@ -219,6 +224,7 @@ Wallets 1–5 then buy into all three. The keeper sweeps and checkpoints each mo
 
 ## Done
 
+- **2026-12-04:** TVL caps (backend, M3). New vault views `maxMintUsdc()` and `netDepositsUsdc()`, new mint errors `MotifTvlCapReached` and `GlobalTvlCapReached`, and factory views for the caps and total (see Rules). Non-breaking.
 - **2026-12-04:** Subgraph indexes queued cash redemption (backend). New entity `CashRedemption` (status `QUEUED | FILLED | CANCELLED`, tokens, `lockedNav`, `usdcOut`, `skipCount`), `Motif.queuedCount`, and `Motif.cashRedemptions`. A fill also adds a `Trade` of the new kind `CASH_REDEEM` with `usdcOut` and `cashRedemption`, and counts in `tradeCount` and the daily `redeemCount`. Tokens in escrow leave the owner's `Position.balance` at request; the vault never appears as a holder. List a wallet's pending requests with `cashRedemptions(where: { owner: $wallet, status: QUEUED })`. Additive.
 - **2026-12-04:** Queued cash redemption (backend, M3). New vault functions listed under "Cash redemption"; `fillQueued` now works. Events: `RedemptionQueued` and `RedemptionFilled` as in Seam v0, plus `RedemptionCancelled(id)` and `RedemptionFillSkipped(id)`. `MotifUpkeep` gains job 2 (fill). The subgraph indexes it as `CashRedemption` (see the next entry). The locked NAV is a cap, not a guarantee (see Rules). Non-breaking.
 - **2026-12-04:** Holding fee (backend, M3). `params()` gains a 7th field, `holdingFeeBps` (appended, so existing decoders still read the first six). New views `pendingHoldingFee()` and `accrueHoldingFee()`. Holding fees reach creators in stocks through `FeeRouter` (`FeeAccrued` kind 2), so `CreatorEarning` rows appear per stock. Redeem `minAmounts` need tolerance (see Rules). Non-breaking.

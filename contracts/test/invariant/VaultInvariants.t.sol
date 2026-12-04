@@ -52,6 +52,7 @@ contract VaultInvariantsTest is Fixture {
         // Tokens escrowed for queued cash redemptions sit in the vault.
         sumBalances += token.balanceOf(address(vault));
         assertEq(sumBalances, supply, "tokens exist outside the holders and the queue escrow");
+        assertEq(factory.totalNetDepositsUsdc(), vault.netDepositsUsdc(), "factory TVL total = the vault's");
         if (supply == 0) return;
 
         (address[] memory assets, uint256[] memory holdings,) = vault.holdings();

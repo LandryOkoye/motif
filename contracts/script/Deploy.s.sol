@@ -86,6 +86,8 @@ contract Deploy is Script, UpkeepSetup {
             6 hours
         );
         router.registerFactory(address(factory));
+        // Launch-stage risk limits (BuildPlan M3): $1M per motif at oracle value, $5M net deposits in total.
+        factory.setTvlCaps(1_000_000e6, 5_000_000e6);
         upkeep = _setUpUpkeep(factory, deployer, keeper);
 
         Ticker[] memory tickers = _tickers();

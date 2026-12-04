@@ -90,6 +90,10 @@ contract BasketVault is IBasketVault, Initializable, ReentrancyGuardTransient {
     error NotQueueOwner();
     error NotQueued();
     error SaleOutOfBand(address asset);
+    /// A mint would take the motif above its TVL cap; `roomUsdc` is what still fits (net of the mint fee).
+    error MotifTvlCapReached(uint256 roomUsdc);
+    /// A mint would take all motifs together above the global TVL cap.
+    error GlobalTvlCapReached(uint256 roomUsdc);
 
     MotifToken internal _token;
     IERC20 public usdc;
@@ -120,6 +124,10 @@ contract BasketVault is IBasketVault, Initializable, ReentrancyGuardTransient {
     mapping(uint256 => CashRedemption) internal _queue;
     uint256 public queueHead;
     uint256 public queueTail;
+
+    /// USDC deposited into this motif net of redemptions (each removes its pro-rata share). Feeds the
+    /// factory's global TVL cap.
+    uint256 public netDepositsUsdc;
 
     constructor() {
         _disableInitializers();
@@ -272,6 +280,7 @@ contract BasketVault is IBasketVault, Initializable, ReentrancyGuardTransient {
         uint256 price;
         (tokensOut, fee, price) = _quoteMint(usdcIn, value);
         if (tokensOut == 0 || tokensOut < minTokensOut) revert Slippage();
+        _checkTvlCaps(value, usdcIn - fee);
 
         IERC20 u = usdc;
         u.safeTransferFrom(msg.sender, address(this), usdcIn - fee);
@@ -318,6 +327,7 @@ contract BasketVault is IBasketVault, Initializable, ReentrancyGuardTransient {
 
         // Effects before interactions: the burn reverts if the caller holds fewer than `tokens`.
         _token.burn(msg.sender, tokens);
+        _releaseDeposits(tokens, supply);
 
         for (uint256 i; i <= n; ++i) {
             if (amounts[i] > 0) _deliver(assets[i], receiver, amounts[i]);
@@ -466,6 +476,7 @@ contract BasketVault is IBasketVault, Initializable, ReentrancyGuardTransient {
             if (i < n && nets[i] > 0) cash += _sell(asset, nets[i]);
         }
         _token.burn(address(this), r.tokens);
+        _releaseDeposits(r.tokens, supply);
         uint256 paid = Math.min(cash, _cashCap(r.tokens, r.lockedNav));
         if (paid > 0) u.safeTransfer(r.receiver, paid);
         emit RedemptionFilled(id, r.receiver, paid);
@@ -475,6 +486,25 @@ contract BasketVault is IBasketVault, Initializable, ReentrancyGuardTransient {
     function executeSweepTrade(address asset, uint256 alloc) external {
         if (msg.sender != address(this)) revert NotKeeper();
         _buyComponent(asset, alloc);
+    }
+
+    /// @notice Most USDC (gross, including the mint fee) one mint can take now under the TVL caps;
+    /// type(uint256).max when no cap applies.
+    function maxMintUsdc() external view returns (uint256) {
+        uint256 room = type(uint256).max;
+        uint256 motifCap = factory.motifTvlCapUsdc();
+        if (motifCap > 0) {
+            (uint256 value,,) = totalValue();
+            uint256 tvl = value / USDC_TO_WAD;
+            room = motifCap > tvl ? motifCap - tvl : 0;
+        }
+        uint256 globalCap = factory.globalTvlCapUsdc();
+        if (globalCap > 0) {
+            uint256 total = factory.totalNetDepositsUsdc();
+            room = Math.min(room, globalCap > total ? globalCap - total : 0);
+        }
+        if (room == type(uint256).max) return room;
+        return Math.mulDiv(room, BPS + params.mintFeeBps, BPS);
     }
 
     /// @notice USDC `sweep` would spend now (0 if prices are stale or no component is under target).
@@ -512,6 +542,34 @@ contract BasketVault is IBasketVault, Initializable, ReentrancyGuardTransient {
     }
 
     // ---------------------------------------------------------------- internals
+
+    /// Mint-side TVL caps: the motif's value at oracle prices, and all motifs' net deposits, may not pass their
+    /// caps. Records the deposit with the factory.
+    function _checkTvlCaps(uint256 value, uint256 netUsdc) internal {
+        uint256 motifCap = factory.motifTvlCapUsdc();
+        if (motifCap > 0) {
+            uint256 tvl = value / USDC_TO_WAD;
+            if (tvl + netUsdc > motifCap) revert MotifTvlCapReached(motifCap > tvl ? motifCap - tvl : 0);
+        }
+        uint256 globalCap = factory.globalTvlCapUsdc();
+        if (globalCap > 0) {
+            uint256 total = factory.totalNetDepositsUsdc();
+            if (total + netUsdc > globalCap) {
+                revert GlobalTvlCapReached(globalCap > total ? globalCap - total : 0);
+            }
+        }
+        netDepositsUsdc += netUsdc;
+        factory.recordNetDeposits(int256(netUsdc));
+    }
+
+    /// A redemption of `tokens` out of `supply` releases its pro-rata share of net deposits. Never reverts: the
+    /// report to the factory is best-effort, so caps can't block redemption.
+    function _releaseDeposits(uint256 tokens, uint256 supply) internal {
+        uint256 released = Math.mulDiv(netDepositsUsdc, tokens, supply);
+        if (released == 0) return;
+        netDepositsUsdc -= released;
+        try factory.recordNetDeposits(-int256(released)) {} catch {}
+    }
 
     /// Most USDC a cash redemption of `tokens` locked at `nav` may pay: their value at `nav`, minus the
     /// cash-out fee, rounded down.

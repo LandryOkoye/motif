@@ -37,4 +37,14 @@ interface IMotifFactory {
     function keeperForwarder() external view returns (address);
     function keeperGracePeriod() external view returns (uint64);
     function isGuardian(address account) external view returns (bool);
+
+    // TVL caps (USDC, 6 decimals; 0 = no cap)
+    /// Most a single motif may hold, valued at oracle prices.
+    function motifTvlCapUsdc() external view returns (uint256);
+    /// Most net deposits all motifs together may hold.
+    function globalTvlCapUsdc() external view returns (uint256);
+    /// Net USDC deposited across all motifs: mints add, redemptions remove their pro-rata share.
+    function totalNetDepositsUsdc() external view returns (uint256);
+    /// Vaults report changes to their net deposits.
+    function recordNetDeposits(int256 delta) external;
 }
