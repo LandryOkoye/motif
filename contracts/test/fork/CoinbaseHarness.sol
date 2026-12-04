@@ -12,12 +12,14 @@ import {BasketVault} from "../../src/core/BasketVault.sol";
 import {MotifToken} from "../../src/core/MotifToken.sol";
 import {IAssetRegistry} from "../../src/interfaces/IAssetRegistry.sol";
 import {IMotifFactory} from "../../src/interfaces/IMotifFactory.sol";
+import {IERC20Metadata} from "@openzeppelin/contracts/token/ERC20/extensions/IERC20Metadata.sol";
+import {CoinbaseListings} from "../../script/CoinbaseListings.sol";
 
 /// @notice Fork-test harness for CoinbaseB20Adapter (BuildPlan M3). Never deployed: CoinbaseAdapter.t.sol runs
 /// it inside one `eth_call` against Base mainnet, with its code injected by a state override and USDC credited
 /// by a storage override, because Coinbase stocks are B20 precompiles a local Foundry fork can't execute
 /// (docs/coinbase-probe.md). Nothing is sent or settled.
-contract CoinbaseHarness {
+contract CoinbaseHarness is CoinbaseListings {
     struct Stock {
         address token;
         address feed;
@@ -44,6 +46,16 @@ contract CoinbaseHarness {
         uint256 cashCap;
         uint256 navAfterRedemptions;
         uint256 queueAfterFill;
+    }
+
+    struct ListingResult {
+        string onchainSymbol; // the token's own symbol(), e.g. "NVDAc"
+        uint8 decimals;
+        bool active;
+        bool fresh;
+        uint256 quoteOut; // oracle-implied stock for the test buy
+        uint256 bought; // what the route pool delivered
+        bool contractCanHold;
     }
 
     IERC20 internal constant USDC = IERC20(0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913);
@@ -88,6 +100,33 @@ contract CoinbaseHarness {
                 })
             );
             adapter.setRoute(stocks[i].token, stocks[i].pool);
+        }
+    }
+
+    /// Lists every stock from CoinbaseListings, then buys `usdcEach` of each through its route.
+    function runListings(uint256 usdcEach) external returns (ListingResult[] memory r) {
+        registry = AssetRegistry(_deploy(type(AssetRegistry).creationCode, abi.encode(address(this))));
+        oracle = NavOracle(_deploy(type(NavOracle).creationCode, abi.encode(registry)));
+        adapter = CoinbaseB20Adapter(
+            _deploy(
+                type(CoinbaseB20Adapter).creationCode,
+                abi.encode(address(this), USDC, oracle, POLICY_REGISTRY)
+            )
+        );
+        _listCoinbaseStocks(registry, adapter);
+        USDC.approve(address(adapter), type(uint256).max);
+
+        Listing[] memory l = _coinbaseListings();
+        r = new ListingResult[](l.length);
+        for (uint256 i; i < l.length; ++i) {
+            address t = l[i].token;
+            r[i].onchainSymbol = IERC20Metadata(t).symbol();
+            r[i].decimals = IERC20Metadata(t).decimals();
+            r[i].active = registry.isActive(t);
+            (,, r[i].fresh) = oracle.price(t);
+            (r[i].quoteOut,) = adapter.quoteBuy(t, usdcEach);
+            r[i].bought = adapter.buy(t, usdcEach, 0, address(this));
+            r[i].contractCanHold = adapter.canHold(t, address(this));
         }
     }
 

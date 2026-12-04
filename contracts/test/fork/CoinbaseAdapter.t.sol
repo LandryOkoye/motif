@@ -4,14 +4,8 @@ pragma solidity ^0.8.24;
 import {Test} from "forge-std/Test.sol";
 import {CoinbaseHarness} from "./CoinbaseHarness.sol";
 
-/// @notice CoinbaseB20Adapter against the real Coinbase stocks, feeds and pools on Base mainnet (BuildPlan M3).
-/// Run with `just fork-test`. Read-only: nothing is sent.
-///
-/// Coinbase stocks are B20 precompiles a local fork can't execute (docs/coinbase-probe.md), so each test sends
-/// one `eth_call` to the real Base node. The call runs CoinbaseHarness, injected as code at a fresh address, with
-/// USDC credited to it by a storage override. Inside that call the harness deploys the adapter (and, for the
-/// vault test, the whole protocol) and trades on the live pools; the node discards everything afterwards.
-contract CoinbaseAdapterTest is Test {
+/// @notice Shared by the Coinbase fork tests: the Base fork and the one-`eth_call` runner for CoinbaseHarness.
+abstract contract CoinbaseForkBase is Test {
     address constant USDC = 0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913;
     uint256 constant USDC_BALANCE_SLOT = 9; // FiatToken v2 `balances` mapping
     address constant HARNESS = 0x00000000000000000000000000000000000c0ffe;
@@ -34,6 +28,42 @@ contract CoinbaseAdapterTest is Test {
         vm.createSelectFork(rpcUrl);
     }
 
+    // ---------------------------------------------------------------- helpers
+
+    /// One `eth_call` on the Base node: `data` against the harness code at HARNESS, holding `usdc` USDC.
+    function _run(bytes memory data, uint256 usdc) internal returns (bytes memory) {
+        string memory call = string.concat(
+            '{"to":"', vm.toString(HARNESS), '","data":"', vm.toString(data), '","gas":"0x5f5e100"}'
+        );
+        bytes memory code = vm.getDeployedCode("CoinbaseHarness.sol:CoinbaseHarness");
+        // With dynamic test linking the harness deploys through a cheatcode the node doesn't have.
+        require(code.length > 24_000, "run with FOUNDRY_PROFILE=fork (just fork-test)");
+        bytes32 slot = keccak256(abi.encode(HARNESS, USDC_BALANCE_SLOT));
+        string memory overrides = string.concat(
+            '{"',
+            vm.toString(HARNESS),
+            '":{"code":"',
+            vm.toString(code),
+            '"},"',
+            vm.toString(USDC),
+            '":{"stateDiff":{"',
+            vm.toString(slot),
+            '":"',
+            vm.toString(bytes32(usdc)),
+            '"}}}'
+        );
+        return vm.rpc(rpcUrl, "eth_call", string.concat("[", call, ',"latest",', overrides, "]"));
+    }
+}
+
+/// @notice CoinbaseB20Adapter against the real Coinbase stocks, feeds and pools on Base mainnet (BuildPlan M3).
+/// Run with `just fork-test`. Read-only: nothing is sent.
+///
+/// Coinbase stocks are B20 precompiles a local fork can't execute (docs/coinbase-probe.md), so each test sends
+/// one `eth_call` to the real Base node. The call runs CoinbaseHarness, injected as code at a fresh address, with
+/// USDC credited to it by a storage override. Inside that call the harness deploys the adapter (and, for the
+/// vault test, the whole protocol) and trades on the live pools; the node discards everything afterwards.
+contract CoinbaseAdapterTest is CoinbaseForkBase {
     // ---------------------------------------------------------------- adapter
 
     /// $1,000 of NVDA through the live pool: the fill lands within 1% of the oracle quote, the oracle values it
@@ -89,32 +119,5 @@ contract CoinbaseAdapterTest is Test {
         assertEq(r.queueAfterFill, 0, "the cash request filled");
         assertLe(r.cashPaid, r.cashCap, "never above the locked NAV");
         assertApproxEqRel(r.cashPaid, r.cashCap, 0.02e18, "about the locked value");
-    }
-
-    // ---------------------------------------------------------------- helpers
-
-    /// One `eth_call` on the Base node: `data` against the harness code at HARNESS, holding `usdc` USDC.
-    function _run(bytes memory data, uint256 usdc) internal returns (bytes memory) {
-        string memory call = string.concat(
-            '{"to":"', vm.toString(HARNESS), '","data":"', vm.toString(data), '","gas":"0x5f5e100"}'
-        );
-        bytes memory code = vm.getDeployedCode("CoinbaseHarness.sol:CoinbaseHarness");
-        // With dynamic test linking the harness deploys through a cheatcode the node doesn't have.
-        require(code.length > 24_000, "run with FOUNDRY_PROFILE=fork (just fork-test)");
-        bytes32 slot = keccak256(abi.encode(HARNESS, USDC_BALANCE_SLOT));
-        string memory overrides = string.concat(
-            '{"',
-            vm.toString(HARNESS),
-            '":{"code":"',
-            vm.toString(code),
-            '"},"',
-            vm.toString(USDC),
-            '":{"stateDiff":{"',
-            vm.toString(slot),
-            '":"',
-            vm.toString(bytes32(usdc)),
-            '"}}}'
-        );
-        return vm.rpc(rpcUrl, "eth_call", string.concat("[", call, ',"latest",', overrides, "]"));
     }
 }
