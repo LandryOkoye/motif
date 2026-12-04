@@ -20,6 +20,6 @@ services:
         value: https://base-sepolia-rpc.publicnode.com
       # deployments/84532.json .contracts.MotifUpkeep. Update it if the upkeep is ever replaced.
       - key: UPKEEP_ADDRESS
-        value: "0xCAB91c3D7A89F25B161eDcc8AC4539a4DB0B8c5f"
+        value: "0x00358db6D61aaD6665d4762BdC24EEfd37Ce2027"
       - key: KEEP_INTERVAL
         value: "300"
