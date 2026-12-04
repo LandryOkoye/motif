@@ -180,7 +180,7 @@ function config(address asset) external view returns (AssetConfig memory); // ad
 
 ### Subgraph
 
-The schema is `subgraph/schema.graphql`: `Motif`, `BasketComponent`, `Asset`, `Trade`, `NavPoint`, `Holder`, `Position`, `Creator`, `CreatorEarning`, `DailyMotifStat`. Ids are the vault address for `Motif`, and byte concatenations for composite entities (each type's description says which).
+The schema is `subgraph/schema.graphql`: `Motif`, `BasketComponent`, `Asset`, `Trade`, `NavPoint`, `Holder`, `Position`, `Creator`, `CreatorEarning`, `DailyMotifStat`, `CashRedemption`. Ids are the vault address for `Motif`, and byte concatenations for composite entities (each type's description says which).
 
 **M0 mapping coverage:** every entity is filled from events. Known gaps until M2:
 - `Motif.navPerToken` only updates on mint, sweep and checkpoint.
@@ -209,7 +209,7 @@ The schema is `subgraph/schema.graphql`: `Motif`, `BasketComponent`, `Asset`, `T
 | `$ROBOTAXI` Robotaxi | TSLA 40%, GOOGL 35%, NVDA 25% | wallet 7 |
 | `$AISUPER` AI Supercycle | NVDA 30%, MSFT 25%, META 25%, AMZN 20% | wallet 8 |
 
-Wallets 1–5 then buy into all three. The keeper sweeps and checkpoints each motif. Wallet 2 redeems a third of its `$ONCHAIN`, wallet 4 a quarter of its `$ROBOTAXI`, and wallet 5 all of its `$AISUPER`.
+Wallets 1–5 then buy into all three. The keeper sweeps and checkpoints each motif. Wallet 2 redeems a third of its `$ONCHAIN`, wallet 4 a quarter of its `$ROBOTAXI`, and wallet 5 all of its `$AISUPER`. Then three cash redemptions are queued: wallet 3's `$ONCHAIN` request is filled, wallet 4 cancels its `$AISUPER` request, and wallet 1's `$ROBOTAXI` request waits for the keeper's next fill (`just keep`).
 
 ---
 
@@ -219,7 +219,8 @@ Wallets 1–5 then buy into all three. The keeper sweeps and checkpoints each mo
 
 ## Done
 
-- **2026-12-04:** Queued cash redemption (backend, M3). New vault functions listed under "Cash redemption"; `fillQueued` now works. Events: `RedemptionQueued` and `RedemptionFilled` as in Seam v0, plus `RedemptionCancelled(id)` and `RedemptionFillSkipped(id)`. `MotifUpkeep` gains job 2 (fill). The subgraph doesn't index the queue yet; read it from the vault. The locked NAV is a cap, not a guarantee (see Rules). Non-breaking.
+- **2026-12-04:** Subgraph indexes queued cash redemption (backend). New entity `CashRedemption` (status `QUEUED | FILLED | CANCELLED`, tokens, `lockedNav`, `usdcOut`, `skipCount`), `Motif.queuedCount`, and `Motif.cashRedemptions`. A fill also adds a `Trade` of the new kind `CASH_REDEEM` with `usdcOut` and `cashRedemption`, and counts in `tradeCount` and the daily `redeemCount`. Tokens in escrow leave the owner's `Position.balance` at request; the vault never appears as a holder. List a wallet's pending requests with `cashRedemptions(where: { owner: $wallet, status: QUEUED })`. Additive.
+- **2026-12-04:** Queued cash redemption (backend, M3). New vault functions listed under "Cash redemption"; `fillQueued` now works. Events: `RedemptionQueued` and `RedemptionFilled` as in Seam v0, plus `RedemptionCancelled(id)` and `RedemptionFillSkipped(id)`. `MotifUpkeep` gains job 2 (fill). The subgraph indexes it as `CashRedemption` (see the next entry). The locked NAV is a cap, not a guarantee (see Rules). Non-breaking.
 - **2026-12-04:** Holding fee (backend, M3). `params()` gains a 7th field, `holdingFeeBps` (appended, so existing decoders still read the first six). New views `pendingHoldingFee()` and `accrueHoldingFee()`. Holding fees reach creators in stocks through `FeeRouter` (`FeeAccrued` kind 2), so `CreatorEarning` rows appear per stock. Redeem `minAmounts` need tolerance (see Rules). Non-breaking.
 - **2026-12-04:** Keeper runs from a Render worker until CRE Deploy Access is granted (backend). This is the
   project's only server, and it's temporary: a keeper bot (`automation/keeper/keep.sh`) calls

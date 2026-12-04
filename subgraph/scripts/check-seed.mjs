@@ -14,9 +14,10 @@ const url = dep.subgraphUrl;
 
 const MINTED = "Minted(address,address,uint256,uint256,uint256,uint256,uint256,uint256)";
 const REDEEMED = "Redeemed(address,address,uint256,address[],uint256[],uint256[],uint256)";
+const FILLED = "RedemptionFilled(uint256,address,uint256)";
 const ENTITIES = [
   "motifs", "basketComponents", "assets", "trades", "navPoints",
-  "holders", "positions", "creators", "creatorEarnings", "dailyMotifStats",
+  "holders", "positions", "creators", "creatorEarnings", "dailyMotifStats", "cashRedemptions",
 ];
 
 let failures = 0;
@@ -61,7 +62,8 @@ for (const e of ENTITIES) {
 
 // 2. Motif totals match the chain.
 const { motifs } = await query(`{ motifs(first: 1000) {
-  id symbol token totalSupply holderCount tradeCount
+  id symbol token totalSupply holderCount tradeCount queuedCount
+  cashRedemptions(first: 1000) { requestId status tokens lockedNav usdcOut }
   positions(first: 1000) { holder { id } balance }
   dailyStats(first: 1000) { mintCount redeemCount }
 } }`);
@@ -71,8 +73,26 @@ for (const m of motifs) {
   const supply = call(m.token, "totalSupply()(uint256)");
   check(m.totalSupply === supply, `$${m.symbol} totalSupply`, supply);
 
-  const trades = logCount(m.id, MINTED) + logCount(m.id, REDEEMED);
-  check(m.tradeCount === trades, `$${m.symbol} tradeCount = Minted + Redeemed logs`, `${trades}`);
+  const trades = logCount(m.id, MINTED) + logCount(m.id, REDEEMED) + logCount(m.id, FILLED);
+  check(m.tradeCount === trades, `$${m.symbol} tradeCount = Minted + Redeemed + RedemptionFilled logs`, `${trades}`);
+
+  // Queued cash redemptions: every request's status, tokens and locked NAV match the vault.
+  const tail = Number(call(m.id, "queueTail()(uint256)"));
+  check(m.cashRedemptions.length === tail, `$${m.symbol} one CashRedemption per request`, `${tail}`);
+  let waiting = 0;
+  for (const r of m.cashRedemptions) {
+    const [, , tokens, lockedNav] = cast("call", "--rpc-url", rpc, m.id,
+      "queuedRedemption(uint256)((address,address,uint256,uint256))", r.requestId)
+      .replace(/[()]/g, "").split(",").map((x) => x.trim().split(" ")[0]);
+    const pending = tokens !== "0";
+    if (pending) waiting++;
+    check(pending === (r.status === "QUEUED"), `$${m.symbol} request ${r.requestId} is ${r.status}`);
+    if (pending) {
+      check(r.tokens === tokens && r.lockedNav === lockedNav, `$${m.symbol} request ${r.requestId} tokens and locked NAV`);
+    }
+    if (r.status === "FILLED") check(r.usdcOut !== null && r.usdcOut !== "0", `$${m.symbol} request ${r.requestId} paid USDC`, r.usdcOut);
+  }
+  check(m.queuedCount === waiting, `$${m.symbol} queuedCount`, `${waiting}`);
 
   const daily = m.dailyStats.reduce((n, d) => n + d.mintCount + d.redeemCount, 0);
   check(daily === trades, `$${m.symbol} daily stats add up to the trades`, `${daily}`);

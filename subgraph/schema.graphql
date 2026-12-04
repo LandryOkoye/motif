@@ -39,6 +39,9 @@ type Motif @entity(immutable: false) {
   navPoints: [NavPoint!]! @derivedFrom(field: "motif")
   positions: [Position!]! @derivedFrom(field: "motif")
   dailyStats: [DailyMotifStat!]! @derivedFrom(field: "motif")
+  cashRedemptions: [CashRedemption!]! @derivedFrom(field: "motif")
+  "Cash redemptions waiting in the queue."
+  queuedCount: Int!
 }
 
 "One stock in a motif's basket. Id = vault ++ asset."
@@ -69,9 +72,11 @@ type Asset @entity(immutable: false) {
 enum TradeKind {
   MINT
   REDEEM
+  "A queued cash redemption, recorded when it is filled."
+  CASH_REDEEM
 }
 
-"A mint or an in-kind redemption. Id = tx hash ++ log index."
+"A mint, an in-kind redemption or a filled cash redemption. Id = tx hash ++ log index."
 type Trade @entity(immutable: true) {
   id: Bytes!
   motif: Motif!
@@ -89,6 +94,10 @@ type Trade @entity(immutable: true) {
   redeemAssets: [Bytes!]
   redeemAmounts: [BigInt!]
   redeemFees: [BigInt!]
+  "Cash redeem only: USDC paid out (6 decimals)."
+  usdcOut: BigInt
+  "Cash redeem only: the request it fills."
+  cashRedemption: CashRedemption
   "Mint only: NAV per token after the mint."
   navPerToken: BigInt
   supplyAfter: BigInt!
@@ -173,4 +182,36 @@ type DailyMotifStat @entity(immutable: false) {
   navOpen: BigInt!
   navClose: BigInt!
   priceClose: BigInt!
+}
+
+enum CashRedemptionStatus {
+  QUEUED
+  FILLED
+  CANCELLED
+}
+
+"A queued cash redemption. Id = vault ++ request id (int32)."
+type CashRedemption @entity(immutable: false) {
+  id: Bytes!
+  motif: Motif!
+  "The vault's request id; fills go in this order."
+  requestId: BigInt!
+  owner: Holder!
+  status: CashRedemptionStatus!
+  "Motif tokens escrowed (18 decimals)."
+  tokens: BigInt!
+  "NAV per token locked at request (18 decimals). The payout is capped at its value minus the cash-out fee."
+  lockedNav: BigInt!
+  "Set when filled."
+  receiver: Bytes
+  "USDC paid at the fill (6 decimals)."
+  usdcOut: BigInt
+  "Times the keeper couldn't fill it yet (market closed or a sale out of band)."
+  skipCount: Int!
+  lastSkippedAt: BigInt
+  requestedAt: BigInt!
+  requestTx: Bytes!
+  "When it was filled or cancelled."
+  closedAt: BigInt
+  closeTx: Bytes
 }

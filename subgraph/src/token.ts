@@ -10,8 +10,11 @@ export function handleTransfer(event: Transfer): void {
   if (motif == null) return;
   let p = event.params;
   let delta = 0;
+  // Tokens escrowed for queued cash redemptions move to and from the vault; the vault isn't a holder, and the
+  // request stays visible as a CashRedemption.
+  let vaultAddress = Address.fromBytes(vault);
 
-  if (p.from != Address.zero()) {
+  if (p.from != Address.zero() && p.from != vaultAddress) {
     let from = getPosition(vault, p.from);
     let wasHolder = from.balance.gt(BigInt.zero());
     from.balance = from.balance.minus(p.value);
@@ -19,7 +22,7 @@ export function handleTransfer(event: Transfer): void {
     from.save();
     if (wasHolder && from.balance.isZero()) delta -= 1;
   }
-  if (p.to != Address.zero()) {
+  if (p.to != Address.zero() && p.to != vaultAddress) {
     let to = getPosition(vault, p.to);
     let wasEmpty = to.balance.isZero();
     to.balance = to.balance.plus(p.value);

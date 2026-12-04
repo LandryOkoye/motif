@@ -33,6 +33,7 @@ export function handleMotifCreated(event: MotifCreated): void {
   m.lastPrice = INITIAL_NAV;
   m.mintPaused = false;
   m.holderCount = 0;
+  m.queuedCount = 0;
   m.tradeCount = 0;
   m.volumeUsdc = ZERO;
   m.createdAt = event.block.timestamp;

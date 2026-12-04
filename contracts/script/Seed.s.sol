@@ -13,7 +13,8 @@ import {IMotifFactory} from "../src/interfaces/IMotifFactory.sol";
 /// @notice Seeds the 3 demo motifs (BuildPlan §5) with buys and redemptions from 5 test wallets.
 /// Reads addresses from deployments/<chainId>.json. Anvil only: it uses the well-known test mnemonic.
 ///
-/// Wallets (Anvil mnemonic indices): creators 6, 7, 8; buyers 1–5; keeper 9.
+/// Wallets (Anvil mnemonic indices): creators 6, 7, 8; buyers 1–5; keeper 9. Buyers 1, 3 and 4 also queue cash
+/// redemptions: wallet 3's is filled, wallet 4 cancels, wallet 1's waits for the keeper.
 contract Seed is Script {
     string internal constant ANVIL_MNEMONIC = "test test test test test test test test test test test junk";
 
@@ -95,6 +96,18 @@ contract Seed is Script {
         _redeem(4, robotaxi, 4); // a quarter of wallet 4's $ROBOTAXI
         _redeem(5, aisuper, 1); // all of wallet 5's $AISUPER
 
+        // Queued cash redemptions, one of each outcome: filled, cancelled, still waiting.
+        _requestCash(3, onchain, 4); // a quarter of wallet 3's $ONCHAIN, filled below
+        uint256 cancelled = _requestCash(4, aisuper, 10);
+        vm.broadcast(_key(4));
+        aisuper.cancelCashRedeem(cancelled);
+        _requestCash(1, robotaxi, 5); // waits for the keeper's next fill job
+        address[] memory one = new address[](1);
+        one[0] = address(onchain);
+        bytes memory fillJob = abi.encode(upkeep.JOB_FILL(), one);
+        vm.broadcast(_key(9));
+        upkeep.performUpkeep(fillJob);
+
         console2.log("seeded 3 motifs; motifCount =", factory.motifCount());
     }
 
@@ -158,6 +171,13 @@ contract Seed is Script {
         }
         vm.broadcast(_key(who));
         vault.redeemInKind(tokens, amounts, me);
+    }
+
+    function _requestCash(uint32 who, BasketVault vault, uint256 divisor) internal returns (uint256 id) {
+        address me = vm.addr(_key(who));
+        uint256 tokens = MotifToken(vault.token()).balanceOf(me) / divisor;
+        vm.broadcast(_key(who));
+        id = vault.requestCashRedeem(tokens, me);
     }
 
     /// What Chainlink Automation does: the forwarder (wallet 9 locally) runs both upkeep jobs for the vault.
